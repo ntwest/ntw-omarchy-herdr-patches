@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Focus the final tab in the UI-active workspace. This intentionally refuses
+# missing UI context instead of guessing from the current pane or process.
+set -euo pipefail
+
+workspace_id=${HERDR_ACTIVE_WORKSPACE_ID:-}
+if [[ -z "$workspace_id" ]]; then
+  echo 'HERDR_ACTIVE_WORKSPACE_ID is required' >&2
+  exit 2
+fi
+
+tabs=$(herdr tab list --workspace "$workspace_id")
+tab_id=$(jq -er '
+  .result.tabs
+  | if type != "array" then error("Expected result.tabs array") else . end
+  | if length == 0 then error("Workspace has no tabs") else .[-1] end
+  | if type != "object" then error("Expected final tab object") else . end
+  | .tab_id // error("Final tab has no tab_id")
+' <<< "$tabs")
+
+exec herdr tab focus "$tab_id"

@@ -1,0 +1,1767 @@
+From 14c821d29b7e6ef99e9f12ac2016dd0a7382633b Mon Sep 17 00:00:00 2001
+From: ntwest <7564298+ntwest@users.noreply.github.com>
+Date: Sat, 7 Nov 2026 09:39:08 -0500
+Subject: [PATCH] feat: guard pane input with client selection
+
+---
+ docs/next/CHANGELOG.md                        |   1 +
+ docs/next/api/herdr-api.schema.json           |  40 +++
+ .../src/content/docs/cli-reference.mdx        |  19 ++
+ .../website/src/content/docs/socket-api.mdx   |  14 +
+ src/api/schema/panes.rs                       |  11 +
+ src/api/schema/server.rs                      |   2 +
+ src/api/schema/tests.rs                       |   1 +
+ src/api/server.rs                             |   2 +
+ src/app/api/panes.rs                          |  22 ++
+ src/cli/pane.rs                               |  72 ++++-
+ src/cli/spec.rs                               |   4 +
+ src/cli/status.rs                             |   1 +
+ src/client/endpoint/control.rs                |   6 +
+ src/client/endpoint/registry.rs               | 113 ++++++++
+ src/client/handshake.rs                       |   1 +
+ src/client/mod.rs                             |  14 +
+ src/client/shell/input.rs                     |  12 +
+ src/client/shell/tests/input.rs               |  18 ++
+ src/client/shell_runtime.rs                   |  18 ++
+ src/protocol/endpoint.rs                      |  20 ++
+ src/server/client_selection.rs                |  26 +-
+ src/server/client_transport.rs                |  18 ++
+ src/server/clients.rs                         |   6 +
+ src/server/headless.rs                        |  12 +-
+ src/server/headless/client_selection.rs       | 112 +++++++-
+ src/server/headless/surface_interest.rs       |   5 +
+ .../headless/tests/client_selection_guard.rs  | 252 ++++++++++++++++++
+ src/server/headless/tests/mod.rs              |  12 +
+ src/server/headless/tests/surface_interest.rs |   5 +
+ src/update.rs                                 |   4 +
+ tests/cli/clients.rs                          |  97 +++++++
+ tests/client_mode.rs                          |  20 ++
+ 32 files changed, 945 insertions(+), 15 deletions(-)
+ create mode 100644 src/server/headless/tests/client_selection_guard.rs
+
+diff --git a/docs/next/CHANGELOG.md b/docs/next/CHANGELOG.md
+index 8c5ee056..45ea1833 100644
+--- a/docs/next/CHANGELOG.md
++++ b/docs/next/CHANGELOG.md
+@@ -4,6 +4,7 @@
+ 
+ ### Added
+ - `client list` and `client info` expose a local Linux client's selected pane and revision without relying on server-global focus.
++- `pane send-text` and `pane send-keys` can reject stale client selection before sending input, using paired `--client` and `--selection-revision` flags.
+ 
+ ## [0.9.5] - 2026-10-14
+ 
+diff --git a/docs/next/api/herdr-api.schema.json b/docs/next/api/herdr-api.schema.json
+index 9e3bd856..c8acf6dd 100644
+--- a/docs/next/api/herdr-api.schema.json
++++ b/docs/next/api/herdr-api.schema.json
+@@ -1721,6 +1721,22 @@
+           },
+           "type": "object"
+         },
++        "ClientSelectionGuard": {
++          "additionalProperties": false,
++          "properties": {
++            "client_id": {
++              "type": "string"
++            },
++            "revision": {
++              "type": "string"
++            }
++          },
++          "required": [
++            "client_id",
++            "revision"
++          ],
++          "type": "object"
++        },
+         "ClientShellSurfaceSetParams": {
+           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
+           "properties": {
+@@ -3277,6 +3293,16 @@
+             },
+             "pane_id": {
+               "type": "string"
++            },
++            "selection_guard": {
++              "anyOf": [
++                {
++                  "$ref": "#/schemas/request/$defs/ClientSelectionGuard"
++                },
++                {
++                  "type": "null"
++                }
++              ]
+             }
+           },
+           "required": [
+@@ -3290,6 +3316,16 @@
+             "pane_id": {
+               "type": "string"
+             },
++            "selection_guard": {
++              "anyOf": [
++                {
++                  "$ref": "#/schemas/request/$defs/ClientSelectionGuard"
++                },
++                {
++                  "type": "null"
++                }
++              ]
++            },
+             "text": {
+               "type": "string"
+             }
+@@ -10749,6 +10785,10 @@
+               "default": false,
+               "type": "boolean"
+             },
++            "client_selection_guard": {
++              "default": false,
++              "type": "boolean"
++            },
+             "detached_server_daemon": {
+               "default": false,
+               "type": "boolean"
+diff --git a/docs/next/website/src/content/docs/cli-reference.mdx b/docs/next/website/src/content/docs/cli-reference.mdx
+index ff5d507a..d5e3f461 100644
+--- a/docs/next/website/src/content/docs/cli-reference.mdx
++++ b/docs/next/website/src/content/docs/cli-reference.mdx
+@@ -149,6 +149,25 @@ Identity requires a directly connected frontend using the same executable as the
+ SSH, relays, tmux, and other platforms do not provide this proof. Server acceptance does not confirm
+ that the frontend displayed the pane. Plain `herdr client` still attaches the interactive client.
+ 
++Guard desktop input with the exact public pane ID, client ID, and revision returned by lookup:
++
++```bash
++herdr --session work pane send-text PANE_ID --client CLIENT_ID --selection-revision REVISION -- 'literal text'
++herdr --session work pane send-keys PANE_ID --client CLIENT_ID --selection-revision REVISION -- ctrl+c
++```
++
++Put both guard flags before the payload. After the guard flags, `--` ends option parsing,
++so payload text can contain flag names. Unguarded text keeps a leading literal `--`.
++Check the default-false `client_selection_guard` ping capability first. The server rejects a stale,
++disconnected, or ineligible client with `client_selection_stale` before sending any input.
++It does not retarget or retry. Unguarded commands keep their existing behavior.
++
++Guarded input also requires the frontend's optional input-eligibility reporting. Older clients remain ineligible.
++Inactive or pending surfaces, a client's own overlays, and non-pane input modes also prevent guarded input.
++Eligibility changes advance the selection revision. This reports logical input readiness;
++it does not acknowledge displayed frames. Recheck the desktop window just before sending input:
++Herdr cannot make a compositor focus change atomic with a server request.
++
+ ## Notifications
+ 
+ ```bash
+diff --git a/docs/next/website/src/content/docs/socket-api.mdx b/docs/next/website/src/content/docs/socket-api.mdx
+index 59facad8..2bdf7f4f 100644
+--- a/docs/next/website/src/content/docs/socket-api.mdx
++++ b/docs/next/website/src/content/docs/socket-api.mdx
+@@ -105,6 +105,20 @@ or unresolved selection returns null fields. Connection IDs and proofs expire on
+ server restart, or handoff. Selection comes from that client's explicit active workspace and tab,
+ with shared pane focus within each tab. It never falls back to global focus.
+ 
++`pane.send_text` and `pane.send_keys` accept optional `selection_guard` with `client_id` and `revision`.
++Use the exact public `pane_id` from the lookup result. The server validates the guard and enqueues
++input in one event-loop turn. Failure returns `client_selection_stale` with no input side effects.
++The default-false `client_selection_guard` ping capability advertises this check. Guarded requests
++require negotiated frontend input eligibility; clients without it remain ineligible.
++Popup capture blocks clients viewing the popup's owning tab; other tabs keep their proofs.
++
++The optional endpoint capability `desktop_input_eligibility` uses `endpoint.desktop-selection.v1`
++to send nullable `selection` records to the frontend. The frontend reports
++`endpoint.desktop-input.v1` with a monotonic `generation`, `selection_revision`, and `eligible` flag.
++Reports cannot enable input for a different selection revision. Selection changes clear eligibility,
++and eligibility changes advance the public revision. These optional JSON controls keep endpoint
++generation 1 and private protocol 23. They do not acknowledge rendered frames or make desktop focus atomic.
++
+ Raw socket method names use dot notation:
+ 
+ | Area | Methods |
+diff --git a/src/api/schema/panes.rs b/src/api/schema/panes.rs
+index 095e3493..a147141e 100644
+--- a/src/api/schema/panes.rs
++++ b/src/api/schema/panes.rs
+@@ -354,12 +354,23 @@ pub struct PaneRenameParams {
+ pub struct PaneSendTextParams {
+     pub pane_id: String,
+     pub text: String,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub selection_guard: Option<ClientSelectionGuard>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+ pub struct PaneSendKeysParams {
+     pub pane_id: String,
+     pub keys: Vec<String>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub selection_guard: Option<ClientSelectionGuard>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct ClientSelectionGuard {
++    pub client_id: String,
++    pub revision: String,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+diff --git a/src/api/schema/server.rs b/src/api/schema/server.rs
+index 02cc575f..429c01b8 100644
+--- a/src/api/schema/server.rs
++++ b/src/api/schema/server.rs
+@@ -23,6 +23,8 @@ pub struct ServerSshAgentRegisterParams {
+ pub struct ServerCapabilities {
+     #[serde(default)]
+     pub client_selection: bool,
++    #[serde(default)]
++    pub client_selection_guard: bool,
+     pub live_handoff: bool,
+     #[serde(default)]
+     pub detached_server_daemon: bool,
+diff --git a/src/api/schema/tests.rs b/src/api/schema/tests.rs
+index 6192ce4e..9a4db64c 100644
+--- a/src/api/schema/tests.rs
++++ b/src/api/schema/tests.rs
+@@ -740,6 +740,7 @@ fn success_response_round_trips() {
+             protocol: 6,
+             capabilities: Some(ServerCapabilities {
+                 client_selection: false,
++                client_selection_guard: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(1),
+diff --git a/src/api/server.rs b/src/api/server.rs
+index 0b121acd..dac92a7f 100644
+--- a/src/api/server.rs
++++ b/src/api/server.rs
+@@ -70,6 +70,7 @@ pub(crate) fn start_server_with_stop_control(
+ fn default_capabilities() -> Option<ServerCapabilities> {
+     Some(ServerCapabilities {
+         client_selection: cfg!(target_os = "linux"),
++        client_selection_guard: cfg!(target_os = "linux"),
+         live_handoff: crate::platform::capabilities().live_handoff,
+         detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
+         endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+@@ -1498,6 +1499,7 @@ mod tests {
+             &tx,
+             Some(ServerCapabilities {
+                 client_selection: false,
++                client_selection_guard: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(
+diff --git a/src/app/api/panes.rs b/src/app/api/panes.rs
+index b5f3baf6..3dfcf46b 100644
+--- a/src/app/api/panes.rs
++++ b/src/app/api/panes.rs
+@@ -1914,6 +1914,13 @@ impl App {
+         id: String,
+         params: PaneSendTextParams,
+     ) -> String {
++        if params.selection_guard.is_some() {
++            return encode_error(
++                id,
++                "client_selection_stale",
++                "guarded input requires the server runtime",
++            );
++        }
+         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+             return pane_not_found(id, &params.pane_id);
+         };
+@@ -2037,6 +2044,13 @@ impl App {
+         id: String,
+         params: PaneSendKeysParams,
+     ) -> String {
++        if params.selection_guard.is_some() {
++            return encode_error(
++                id,
++                "client_selection_stale",
++                "guarded input requires the server runtime",
++            );
++        }
+         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+             return pane_not_found(id, &params.pane_id);
+         };
+@@ -2433,6 +2447,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec![
+                     "ctrl+h".into(),
+@@ -2460,6 +2475,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["shift+tab".into()],
+             }),
+@@ -2823,6 +2839,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["C-c".into(), "c-c".into(), "ctrl+c".into()],
+             }),
+@@ -2851,6 +2868,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["cmd+c".into()],
+             }),
+@@ -2880,6 +2898,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["cmd+c".into()],
+             }),
+@@ -2900,6 +2919,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["+".into()],
+             }),
+@@ -2929,6 +2949,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["shift+?".into()],
+             }),
+@@ -2994,6 +3015,7 @@ mod tests {
+         let response = app.handle_api_request(crate::api::schema::Request {
+             id: "req".into(),
+             method: crate::api::schema::Method::PaneSendKeys(PaneSendKeysParams {
++                selection_guard: None,
+                 pane_id,
+                 keys: vec!["ctrl+h".into(), "not-a-key".into()],
+             }),
+diff --git a/src/cli/pane.rs b/src/cli/pane.rs
+index 33583ee4..9459a668 100644
+--- a/src/cli/pane.rs
++++ b/src/cli/pane.rs
+@@ -1021,8 +1021,19 @@ fn pane_send_text(args: &[String]) -> std::io::Result<i32> {
+     }
+ 
+     let pane_id = super::normalize_pane_id(&args[0]);
+-    let text = args[1..].join(" ");
+-    super::send_ok_request(Method::PaneSendText(PaneSendTextParams { pane_id, text }))
++    let (selection_guard, payload) = match parse_selection_guard(&args[1..]) {
++        Ok(parsed) => parsed,
++        Err(error) => {
++            eprintln!("{error}");
++            return Ok(2);
++        }
++    };
++    let text = payload.join(" ");
++    super::send_ok_request(Method::PaneSendText(PaneSendTextParams {
++        selection_guard,
++        pane_id,
++        text,
++    }))
+ }
+ 
+ fn pane_send_keys(args: &[String]) -> std::io::Result<i32> {
+@@ -1032,8 +1043,61 @@ fn pane_send_keys(args: &[String]) -> std::io::Result<i32> {
+     }
+ 
+     let pane_id = super::normalize_pane_id(&args[0]);
+-    let keys = args[1..].to_vec();
+-    super::send_ok_request(Method::PaneSendKeys(PaneSendKeysParams { pane_id, keys }))
++    let (selection_guard, payload) = match parse_selection_guard(&args[1..]) {
++        Ok(parsed) => parsed,
++        Err(error) => {
++            eprintln!("{error}");
++            return Ok(2);
++        }
++    };
++    let keys = payload.to_vec();
++    super::send_ok_request(Method::PaneSendKeys(PaneSendKeysParams {
++        selection_guard,
++        pane_id,
++        keys,
++    }))
++}
++
++fn parse_selection_guard(
++    args: &[String],
++) -> Result<(Option<crate::api::schema::ClientSelectionGuard>, &[String]), String> {
++    let mut client_id = None;
++    let mut revision = None;
++    let mut index = 0;
++    while let Some(flag) = args.get(index).map(String::as_str) {
++        if flag == "--" {
++            if client_id.is_some() || revision.is_some() {
++                index += 1;
++            }
++            break;
++        }
++        let slot = match flag {
++            "--client" => &mut client_id,
++            "--selection-revision" => &mut revision,
++            _ => break,
++        };
++        let value = args
++            .get(index + 1)
++            .filter(|value| !value.is_empty() && !value.starts_with("--"))
++            .ok_or_else(|| format!("missing value for {flag}"))?;
++        if slot.replace(value.clone()).is_some() {
++            return Err(format!("repeated option: {flag}"));
++        }
++        index += 2;
++    }
++    let guard = match (client_id, revision) {
++        (None, None) => None,
++        (Some(client_id), Some(revision)) => Some(crate::api::schema::ClientSelectionGuard {
++            client_id,
++            revision,
++        }),
++        _ => return Err("--client and --selection-revision must be used together".into()),
++    };
++    let payload = &args[index..];
++    if payload.is_empty() {
++        return Err("missing input payload".into());
++    }
++    Ok((guard, payload))
+ }
+ 
+ fn pane_run(args: &[String]) -> std::io::Result<i32> {
+diff --git a/src/cli/spec.rs b/src/cli/spec.rs
+index 4093710f..4e6ad0db 100644
+--- a/src/cli/spec.rs
++++ b/src/cli/spec.rs
+@@ -602,6 +602,8 @@ fn pane_command() -> Command {
+             Command::new("send-text")
+                 .about("Send literal text to a pane")
+                 .arg(required("pane_id", "PANE_ID"))
++                .arg(option("client", "ID").requires("selection-revision"))
++                .arg(option("selection-revision", "REVISION").requires("client"))
+                 .arg(required("text", "TEXT"))
+                 .after_help(
+                     "next: herdr pane run <PANE_ID> <COMMAND> sends text and Enter in one call",
+@@ -611,6 +613,8 @@ fn pane_command() -> Command {
+             Command::new("send-keys")
+                 .about("Send key presses to a pane")
+                 .arg(required("pane_id", "PANE_ID"))
++                .arg(option("client", "ID").requires("selection-revision"))
++                .arg(option("selection-revision", "REVISION").requires("client"))
+                 .arg(required("key", "KEY").num_args(1..))
+                 .after_help("Use esc as the canonical Escape key name; escape is also accepted."),
+         )
+diff --git a/src/cli/status.rs b/src/cli/status.rs
+index 64fa6dfe..799f9ba6 100644
+--- a/src/cli/status.rs
++++ b/src/cli/status.rs
+@@ -420,6 +420,7 @@ mod tests {
+             protocol: Some(crate::protocol::PROTOCOL_VERSION),
+             capabilities: Some(crate::api::schema::ServerCapabilities {
+                 client_selection: false,
++                client_selection_guard: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: endpoint_generation,
+diff --git a/src/client/endpoint/control.rs b/src/client/endpoint/control.rs
+index f2fe1b76..98df126f 100644
+--- a/src/client/endpoint/control.rs
++++ b/src/client/endpoint/control.rs
+@@ -7,6 +7,7 @@ pub(crate) struct DecodedAgentViewProjection {
+ }
+ 
+ pub(crate) enum EndpointControlMessage {
++    DesktopSelection(crate::protocol::endpoint::DesktopSelection),
+     HealthPong,
+     AgentViewProjection(DecodedAgentViewProjection),
+     AgentCompletions(crate::protocol::endpoint::EndpointAgentCompletions),
+@@ -18,6 +19,11 @@ pub(crate) fn decode_endpoint_control(
+     kind: &str,
+     data: &str,
+ ) -> Result<EndpointControlMessage, String> {
++    if kind == crate::protocol::endpoint::DESKTOP_SELECTION_KIND {
++        return Ok(serde_json::from_str(data)
++            .map(EndpointControlMessage::DesktopSelection)
++            .unwrap_or(EndpointControlMessage::Ignored));
++    }
+     if kind == crate::protocol::endpoint::HEALTH_PONG_KIND {
+         return Ok(EndpointControlMessage::HealthPong);
+     }
+diff --git a/src/client/endpoint/registry.rs b/src/client/endpoint/registry.rs
+index 437f39f3..3ed243d5 100644
+--- a/src/client/endpoint/registry.rs
++++ b/src/client/endpoint/registry.rs
+@@ -64,6 +64,9 @@ pub(crate) struct EndpointConnection {
+     pub(crate) generation: u64,
+     pub(crate) surface_active: bool,
+     pub(crate) negotiation: EndpointNegotiation,
++    pub(crate) desktop_selection: Option<crate::api::schema::ClientSelection>,
++    desktop_input_generation: u64,
++    desktop_last_report: Option<(String, bool)>,
+     health: Option<EndpointHealth>,
+ }
+ 
+@@ -161,6 +164,9 @@ impl EndpointRegistry {
+                 generation,
+                 surface_active,
+                 negotiation,
++                desktop_selection: None,
++                desktop_input_generation: 0,
++                desktop_last_report: None,
+                 health,
+             },
+         ) {
+@@ -174,6 +180,67 @@ impl EndpointRegistry {
+             .is_some_and(|connection| connection.generation == generation)
+     }
+ 
++    pub(crate) fn set_desktop_selection(
++        &mut self,
++        id: &ClientEndpointId,
++        selection: crate::protocol::endpoint::DesktopSelection,
++    ) {
++        if !id.is_local() {
++            return;
++        }
++        if let Some(connection) = self.connections.get_mut(id).filter(|connection| {
++            connection
++                .negotiation
++                .supports_capability(crate::protocol::endpoint::DESKTOP_INPUT_CAPABILITY)
++        }) {
++            connection.desktop_selection = selection.selection;
++        }
++    }
++
++    pub(crate) fn report_desktop_input(&mut self, eligible: bool) {
++        let id = ClientEndpointId::Local;
++        let eligible = eligible && self.active_id().is_local() && self.active_surface_available();
++        let Some(connection) = self.connections.get_mut(&id).filter(|connection| {
++            connection
++                .negotiation
++                .supports_capability(crate::protocol::endpoint::DESKTOP_INPUT_CAPABILITY)
++        }) else {
++            return;
++        };
++        let Some(selection) = &connection.desktop_selection else {
++            return;
++        };
++        if connection
++            .desktop_last_report
++            .as_ref()
++            .is_some_and(|(revision, old)| revision == &selection.revision && *old == eligible)
++        {
++            return;
++        }
++        let Some(generation) = connection.desktop_input_generation.checked_add(1) else {
++            self.disconnect(&id);
++            return;
++        };
++        let report = crate::protocol::endpoint::DesktopInputEligibility {
++            generation,
++            selection_revision: selection.revision.clone(),
++            eligible,
++        };
++        let Ok(data) = serde_json::to_string(&report) else {
++            return;
++        };
++        connection.desktop_input_generation = generation;
++        let message = ClientMessage::EndpointControl {
++            kind: crate::protocol::endpoint::DESKTOP_INPUT_KIND.into(),
++            data,
++        };
++        if self.send_to(&id, &message) == EndpointSendOutcome::Sent {
++            if let Some(connection) = self.connections.get_mut(&id) {
++                connection.desktop_last_report = Some((report.selection_revision, eligible));
++            }
++        }
++    }
++
+     pub(crate) fn received(
+         &mut self,
+         endpoint_id: &ClientEndpointId,
+@@ -370,6 +437,52 @@ mod tests {
+         error: Option<io::ErrorKind>,
+     }
+ 
++    #[test]
++    fn desktop_input_reports_are_negotiated_revision_bound_and_deduplicated() {
++        let sent = Arc::new(Mutex::new(Vec::new()));
++        let mut registry = EndpointRegistry::new(
++            FakeTransport {
++                sent: sent.clone(),
++                error: None,
++            },
++            1,
++            EndpointNegotiation::new(
++                Vec::new(),
++                vec![crate::protocol::endpoint::DESKTOP_INPUT_CAPABILITY.into()],
++            ),
++        );
++        registry.report_desktop_input(true);
++        assert!(sent.lock().unwrap().is_empty());
++        registry.set_desktop_selection(
++            &ClientEndpointId::Local,
++            crate::protocol::endpoint::DesktopSelection {
++                selection: Some(crate::api::schema::ClientSelection {
++                    workspace_id: "w1".into(),
++                    tab_id: "w1:t1".into(),
++                    pane_id: "w1:p1".into(),
++                    revision: "boot:1:2".into(),
++                }),
++            },
++        );
++        registry.report_desktop_input(true);
++        registry.report_desktop_input(true);
++        registry.freeze_input();
++        registry.report_desktop_input(true);
++        let messages = sent.lock().unwrap();
++        assert_eq!(messages.len(), 2);
++        for (message, generation, eligible) in [(&messages[0], 1, true), (&messages[1], 2, false)] {
++            let ClientMessage::EndpointControl { kind, data } = message else {
++                panic!("expected eligibility control");
++            };
++            assert_eq!(kind, crate::protocol::endpoint::DESKTOP_INPUT_KIND);
++            let report: crate::protocol::endpoint::DesktopInputEligibility =
++                serde_json::from_str(data).unwrap();
++            assert_eq!(report.generation, generation);
++            assert_eq!(report.selection_revision, "boot:1:2");
++            assert_eq!(report.eligible, eligible);
++        }
++    }
++
+     impl EndpointTransport for FakeTransport {
+         fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
+             if let Some(kind) = self.error {
+diff --git a/src/client/handshake.rs b/src/client/handshake.rs
+index baa471b7..38be8527 100644
+--- a/src/client/handshake.rs
++++ b/src/client/handshake.rs
+@@ -194,6 +194,7 @@ pub(super) fn do_handshake(
+     let endpoint_shell = shell_surface_size.is_some();
+     let hello = if let Some(surface_size) = shell_surface_size {
+         let hello = EndpointClientHello {
++            desktop_input_eligibility: local_transport && cfg!(target_os = "linux"),
+             generation: ENDPOINT_PROTOCOL_GENERATION,
+             cell_width_px,
+             cell_height_px,
+diff --git a/src/client/mod.rs b/src/client/mod.rs
+index ea87c72d..c8a93de5 100644
+--- a/src/client/mod.rs
++++ b/src/client/mod.rs
+@@ -2307,6 +2307,15 @@ async fn run_client_loop(
+                             continue;
+                         }
+                         let snapshot = match endpoint::decode_endpoint_control(&kind, &data) {
++                            Ok(endpoint::EndpointControlMessage::DesktopSelection(selection)) => {
++                                write_stream.set_desktop_selection(&endpoint_id, selection);
++                                shell_runtime::sync_desktop_input_eligibility(
++                                    &state,
++                                    &mut write_stream,
++                                    pending_activation.is_some(),
++                                );
++                                continue;
++                            }
+                             Ok(endpoint::EndpointControlMessage::HealthPong) => continue,
+                             Ok(endpoint::EndpointControlMessage::AgentViewProjection(
+                                 projection,
+@@ -2580,6 +2589,11 @@ async fn run_client_loop(
+                 }
+             }
+         }
++        shell_runtime::sync_desktop_input_eligibility(
++            &state,
++            &mut write_stream,
++            pending_activation.is_some(),
++        );
+     }
+ 
+     // Clean exit (Ctrl+C). Send Detach before closing.
+diff --git a/src/client/shell/input.rs b/src/client/shell/input.rs
+index ee92d590..a7e9dcea 100644
+--- a/src/client/shell/input.rs
++++ b/src/client/shell/input.rs
+@@ -91,6 +91,18 @@ fn push_host_theme_update(
+ }
+ 
+ impl ClientShellState {
++    pub(crate) fn desktop_input_eligible(&self, pane_id: &str) -> bool {
++        self.mode == ClientShellMode::Terminal
++            && self.overlay.is_none()
++            && !self.popup_pending
++            && self.popup_terminal_id.is_none()
++            && self
++                .snapshot
++                .as_ref()
++                .and_then(|snapshot| snapshot.focused_pane_id.as_deref())
++                == Some(pane_id)
++    }
++
+     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
+         matches!(
+             self.mode,
+diff --git a/src/client/shell/tests/input.rs b/src/client/shell/tests/input.rs
+index 8b817d0a..25ed6641 100644
+--- a/src/client/shell/tests/input.rs
++++ b/src/client/shell/tests/input.rs
+@@ -1,5 +1,23 @@
+ use super::*;
+ 
++#[test]
++fn desktop_input_eligibility_requires_a_ready_pane_without_modal_capture() {
++    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
++    assert!(!state.desktop_input_eligible("pane_1"));
++    state.set_snapshot(Box::new(snapshot()));
++    state.mode = ClientShellMode::Terminal;
++    assert!(state.desktop_input_eligible("pane_1"));
++    assert!(!state.desktop_input_eligible("pane_other"));
++    state.overlay = Some(ClientShellOverlay::Onboarding);
++    assert!(!state.desktop_input_eligible("pane_1"));
++    state.overlay = None;
++    state.popup_pending = true;
++    assert!(!state.desktop_input_eligible("pane_1"));
++    state.popup_pending = false;
++    state.mode = ClientShellMode::Navigate;
++    assert!(!state.desktop_input_eligible("pane_1"));
++}
++
+ #[test]
+ fn host_appearance_prefers_explicit_reports_over_background_inference() {
+     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+diff --git a/src/client/shell_runtime.rs b/src/client/shell_runtime.rs
+index d915e22d..9d9edc50 100644
+--- a/src/client/shell_runtime.rs
++++ b/src/client/shell_runtime.rs
+@@ -1,5 +1,23 @@
+ use super::*;
+ 
++pub(super) fn sync_desktop_input_eligibility(
++    state: &ClientState,
++    endpoints: &mut endpoint::EndpointRegistry,
++    activation_pending: bool,
++) {
++    let eligible = !activation_pending
++        && endpoints
++            .connection(&endpoint::ClientEndpointId::Local)
++            .and_then(|connection| connection.desktop_selection.as_ref())
++            .is_some_and(|selection| {
++                state
++                    .shell
++                    .as_ref()
++                    .is_some_and(|shell| shell.desktop_input_eligible(&selection.pane_id))
++            });
++    endpoints.report_desktop_input(eligible);
++}
++
+ pub(super) fn dispatch_client_shell_actions(
+     actions: Vec<shell::ClientShellAction>,
+     endpoint_commands: &mut endpoint_commands::EndpointCommands,
+diff --git a/src/protocol/endpoint.rs b/src/protocol/endpoint.rs
+index d1e577c4..db508edd 100644
+--- a/src/protocol/endpoint.rs
++++ b/src/protocol/endpoint.rs
+@@ -31,6 +31,21 @@ pub const AGENT_VIEW_PROJECTION_CAPABILITY: &str = "agent_view_projection";
+ pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
+ pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
+ pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
++pub const DESKTOP_INPUT_CAPABILITY: &str = "desktop_input_eligibility";
++pub const DESKTOP_INPUT_KIND: &str = "endpoint.desktop-input.v1";
++pub const DESKTOP_SELECTION_KIND: &str = "endpoint.desktop-selection.v1";
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct DesktopInputEligibility {
++    pub generation: u64,
++    pub selection_revision: String,
++    pub eligible: bool,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct DesktopSelection {
++    pub selection: Option<crate::api::schema::ClientSelection>,
++}
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct EndpointAgentCompletions {
+@@ -45,6 +60,8 @@ fn default_true() -> bool {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct EndpointClientHello {
++    #[serde(default)]
++    pub desktop_input_eligibility: bool,
+     pub generation: u32,
+     pub cell_width_px: u32,
+     pub cell_height_px: u32,
+@@ -174,6 +191,7 @@ impl EndpointServerWelcome {
+                 HEALTH_CHECK_CAPABILITY.into(),
+                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
+                 AGENT_COMPLETIONS_CAPABILITY.into(),
++                DESKTOP_INPUT_CAPABILITY.into(),
+             ],
+             error: None,
+         }
+@@ -203,6 +221,7 @@ mod tests {
+ 
+     fn hello() -> EndpointClientHello {
+         EndpointClientHello {
++            desktop_input_eligibility: false,
+             generation: ENDPOINT_PROTOCOL_GENERATION,
+             cell_width_px: 8,
+             cell_height_px: 16,
+@@ -385,6 +404,7 @@ mod tests {
+                 HEALTH_CHECK_CAPABILITY.to_string(),
+                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
+                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
++                DESKTOP_INPUT_CAPABILITY.to_string(),
+             ]
+         );
+     }
+diff --git a/src/server/client_selection.rs b/src/server/client_selection.rs
+index 140d32af..dfaf0a65 100644
+--- a/src/server/client_selection.rs
++++ b/src/server/client_selection.rs
+@@ -13,6 +13,7 @@ pub(crate) struct SelectedPane {
+     pub(crate) workspace_id: String,
+     pub(crate) tab_id: String,
+     pub(crate) pane_id: String,
++    pub(crate) input_blocked: bool,
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -23,17 +24,33 @@ pub(crate) struct SelectionState {
+ }
+ 
+ impl SelectionState {
+-    pub(crate) fn update(&mut self, current: Option<SelectedPane>) {
++    pub(crate) fn input_allowed(&self) -> bool {
++        self.current
++            .as_ref()
++            .is_some_and(|selected| !selected.input_blocked)
++    }
++
++    pub(crate) fn update(&mut self, current: Option<SelectedPane>) -> bool {
+         if self.exhausted || self.current == current {
+-            return;
++            return false;
++        }
++        if self.advance() {
++            self.current = current;
++        }
++        true
++    }
++
++    pub(crate) fn advance(&mut self) -> bool {
++        if self.exhausted {
++            return false;
+         }
+         let Some(generation) = self.generation.checked_add(1) else {
+             self.current = None;
+             self.exhausted = true;
+-            return;
++            return false;
+         };
+         self.generation = generation;
+-        self.current = current;
++        true
+     }
+ 
+     pub(crate) fn selection(&self, client_id: &str) -> Option<crate::api::schema::ClientSelection> {
+@@ -56,6 +73,7 @@ mod tests {
+             workspace_id: "w1".into(),
+             tab_id: "w1:t1".into(),
+             pane_id: id.into(),
++            input_blocked: false,
+         }
+     }
+ 
+diff --git a/src/server/client_transport.rs b/src/server/client_transport.rs
+index ef0d3fbd..0f3c97ea 100644
+--- a/src/server/client_transport.rs
++++ b/src/server/client_transport.rs
+@@ -408,6 +408,7 @@ pub(crate) enum ServerEvent {
+     ClientShellConnected {
+         client_id: u64,
+         local_process: Option<crate::platform::LocalClientProcess>,
++        desktop_input_supported: bool,
+         surface_cols: u16,
+         surface_rows: u16,
+         cell_width_px: u32,
+@@ -523,6 +524,10 @@ pub(crate) enum ServerEvent {
+     },
+     /// A client-owned shell reported whether its outer terminal has focus.
+     ClientShellFocus { client_id: u64, focused: bool },
++    ClientDesktopInput {
++        client_id: u64,
++        report: crate::protocol::endpoint::DesktopInputEligibility,
++    },
+     /// A client-owned shell updated its local mouse-capture preference.
+     ClientShellMouseCapture { client_id: u64, enabled: bool },
+     /// The committed shell asks the server to replay presentation effects before input resumes.
+@@ -714,6 +719,7 @@ pub(crate) fn handle_client_handshake(
+         }
+     };
+ 
++    let mut desktop_input_supported = false;
+     let (
+         client_cols,
+         client_rows,
+@@ -756,6 +762,7 @@ pub(crate) fn handle_client_handshake(
+                     return Ok(());
+                 }
+             };
++            desktop_input_supported = hello.desktop_input_eligibility;
+             let incompatibility = if hello.generation != ENDPOINT_PROTOCOL_GENERATION {
+                 Some((
+                     "unsupported_generation",
+@@ -898,6 +905,7 @@ pub(crate) fn handle_client_handshake(
+         ServerEvent::ClientShellConnected {
+             client_id,
+             local_process,
++            desktop_input_supported,
+             surface_cols: client_cols,
+             surface_rows: client_rows,
+             cell_width_px,
+@@ -1357,6 +1365,14 @@ fn client_read_loop_with_endpoint_controls(
+                     },
+                 }
+             }
++            ClientMessage::EndpointControl { kind, data }
++                if kind == crate::protocol::endpoint::DESKTOP_INPUT_KIND =>
++            {
++                let Ok(report) = serde_json::from_str(&data) else {
++                    continue;
++                };
++                ServerEvent::ClientDesktopInput { client_id, report }
++            }
+             ClientMessage::EndpointControl { kind, data }
+                 if kind == crate::protocol::endpoint::PRESENTATION_EFFECTS_SYNC_KIND =>
+             {
+@@ -1481,6 +1497,7 @@ mod tests {
+ 
+     fn endpoint_hello(surface_cols: u16, surface_rows: u16) -> ClientMessage {
+         let hello = EndpointClientHello {
++            desktop_input_eligibility: false,
+             generation: ENDPOINT_PROTOCOL_GENERATION,
+             cell_width_px: 8,
+             cell_height_px: 16,
+@@ -2003,6 +2020,7 @@ mod tests {
+             ServerEvent::ClientShellConnected {
+                 client_id,
+                 local_process: _,
++                desktop_input_supported: _,
+                 surface_cols,
+                 surface_rows,
+                 cell_width_px,
+diff --git a/src/server/clients.rs b/src/server/clients.rs
+index 1c05d07d..6ec3408a 100644
+--- a/src/server/clients.rs
++++ b/src/server/clients.rs
+@@ -133,6 +133,9 @@ impl ClientShellLocation {
+ pub(crate) struct ClientConnection {
+     pub(crate) local_process: Option<crate::platform::LocalClientProcess>,
+     pub(crate) selection: crate::server::client_selection::SelectionState,
++    pub(crate) desktop_input_supported: bool,
++    pub(crate) desktop_input_eligible: bool,
++    pub(crate) desktop_input_generation: u64,
+     /// Whether this connection owns the Herdr shell or one direct terminal stream.
+     pub(crate) mode: ClientConnectionMode,
+     /// The client's terminal size after clamping.
+@@ -228,6 +231,9 @@ impl ClientConnection {
+         Self {
+             local_process: None,
+             selection: Default::default(),
++            desktop_input_supported: false,
++            desktop_input_eligible: false,
++            desktop_input_generation: 0,
+             mode,
+             terminal_size,
+             cell_size,
+diff --git a/src/server/headless.rs b/src/server/headless.rs
+index 5aeb6327..fbb6afac 100644
+--- a/src/server/headless.rs
++++ b/src/server/headless.rs
+@@ -2185,6 +2185,7 @@ impl HeadlessServer {
+             ServerEvent::ClientShellConnected {
+                 client_id,
+                 local_process,
++                desktop_input_supported,
+                 surface_cols,
+                 surface_rows,
+                 cell_width_px,
+@@ -2296,6 +2297,7 @@ impl HeadlessServer {
+                 };
+                 connection.shell_location = Some(location);
+                 connection.local_process = local_process;
++                connection.desktop_input_supported = desktop_input_supported;
+                 connection.shell_snapshot = Some(seed_snapshot);
+                 connection.shell_agent_completions = Some(completion_projection);
+                 connection.shell_agent_view = agent_view;
+@@ -2600,6 +2602,10 @@ impl HeadlessServer {
+                 }
+                 changed
+             }
++            ServerEvent::ClientDesktopInput { client_id, report } => {
++                self.apply_desktop_input_eligibility(client_id, report);
++                false
++            }
+             ServerEvent::ClientShellFocus { client_id, focused } => {
+                 let Some(client) = self.clients.get(&client_id) else {
+                     return false;
+@@ -3228,7 +3234,7 @@ impl HeadlessServer {
+ 
+     fn handle_api_request_with_shutdown_check_inner(
+         &mut self,
+-        msg: api::ApiRequestMessage,
++        mut msg: api::ApiRequestMessage,
+         skip_default_workspace_for_request: bool,
+         client_local: bool,
+     ) -> bool {
+@@ -3388,6 +3394,10 @@ impl HeadlessServer {
+             self.app.state.view.terminal_area =
+                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
+         }
++        if let Some(response) = self.authorize_selection_guard(&mut msg.request) {
++            let _ = msg.respond_to.send(response);
++            return changed;
++        }
+         let mut response = if matches!(
+             &msg.request.method,
+             api::schema::Method::ServerReloadConfig(_)
+diff --git a/src/server/headless/client_selection.rs b/src/server/headless/client_selection.rs
+index 8949ca4c..6ac32c0b 100644
+--- a/src/server/headless/client_selection.rs
++++ b/src/server/headless/client_selection.rs
+@@ -19,7 +19,40 @@ fn encode_error(id: String, code: &str, message: &str) -> String {
+ }
+ 
+ impl HeadlessServer {
+-    fn selected_pane(app: &app::App, client: &ClientConnection) -> Option<SelectedPane> {
++    pub(super) fn authorize_selection_guard(
++        &mut self,
++        request: &mut api::schema::Request,
++    ) -> Option<String> {
++        let (pane_id, guard) = match &mut request.method {
++            Method::PaneSendText(params) => (&params.pane_id, params.selection_guard.take()),
++            Method::PaneSendKeys(params) => (&params.pane_id, params.selection_guard.take()),
++            _ => return None,
++        };
++        let guard = guard?;
++        self.refresh_client_selections();
++        let valid = self.clients.iter().any(|(&id, client)| {
++            client.desktop_input_supported
++                && client.desktop_input_eligible
++                && client.selection.input_allowed()
++                && self.public_client_id(id) == guard.client_id
++                && self.client_selection(id).is_some_and(|selection| {
++                    selection.pane_id == *pane_id && selection.revision == guard.revision
++                })
++        });
++        (!valid).then(|| {
++            encode_error(
++                request.id.clone(),
++                "client_selection_stale",
++                "client selection changed or desktop input is unavailable",
++            )
++        })
++    }
++
++    fn selected_pane(
++        app: &app::App,
++        client: &ClientConnection,
++        popup_owner: Option<&str>,
++    ) -> Option<SelectedPane> {
+         if client.local_process.is_none() || !client.is_active_shell_client() {
+             return None;
+         }
+@@ -41,18 +74,85 @@ impl HeadlessServer {
+         if !tab.panes.contains_key(&pane) {
+             return None;
+         }
++        let tab_id = app.public_tab_id(workspace_index, tab_index)?;
++        let input_blocked =
++            app.state.popup_pane.is_some() && popup_owner.is_none_or(|owner| owner == tab_id);
+         Some(SelectedPane {
+             workspace_id: app.public_workspace_id(workspace_index),
+-            tab_id: app.public_tab_id(workspace_index, tab_index)?,
++            tab_id,
+             pane_id: app.public_pane_id(workspace_index, pane)?,
++            input_blocked,
+         })
+     }
+ 
+     pub(super) fn refresh_client_selections(&mut self) {
+-        for client in self.clients.values_mut() {
+-            client
+-                .selection
+-                .update(Self::selected_pane(&self.app, client));
++        for (&id, client) in &mut self.clients {
++            if client.selection.update(Self::selected_pane(
++                &self.app,
++                client,
++                self.popup_owner_tab_id.as_deref(),
++            )) {
++                client.desktop_input_eligible = false;
++                Self::publish_desktop_selection(&self.client_shell_boot_id, id, client);
++            }
++        }
++    }
++
++    pub(super) fn invalidate_client_selection(&mut self, id: u64) {
++        let Some(client) = self.clients.get_mut(&id) else {
++            return;
++        };
++        client.desktop_input_eligible = false;
++        client.selection.advance();
++        Self::publish_desktop_selection(&self.client_shell_boot_id, id, client);
++    }
++
++    fn publish_desktop_selection(boot_id: &str, id: u64, client: &ClientConnection) {
++        if !client.desktop_input_supported {
++            return;
++        }
++        let Some(writer) = &client.writer else {
++            return;
++        };
++        let selection = protocol::endpoint::DesktopSelection {
++            selection: client.selection.selection(&format!("{boot_id}:{id}")),
++        };
++        let Ok(data) = serde_json::to_string(&selection) else {
++            return;
++        };
++        let message = ServerMessage::EndpointControl {
++            kind: protocol::endpoint::DESKTOP_SELECTION_KIND.into(),
++            data,
++        };
++        if let Ok(framed) = Self::frame_server_message(&message) {
++            let _ = writer.control.send(framed);
++        }
++    }
++
++    pub(super) fn apply_desktop_input_eligibility(
++        &mut self,
++        id: u64,
++        report: protocol::endpoint::DesktopInputEligibility,
++    ) {
++        let current = self.client_selection(id);
++        let Some(client) = self.clients.get_mut(&id) else {
++            return;
++        };
++        if !client.desktop_input_supported || report.generation <= client.desktop_input_generation {
++            return;
++        }
++        client.desktop_input_generation = report.generation;
++        if report.eligible
++            && current
++                .as_ref()
++                .is_none_or(|selection| selection.revision != report.selection_revision)
++        {
++            return;
++        }
++        if client.desktop_input_eligible != report.eligible {
++            let live = client.selection.advance();
++            client.desktop_input_eligible = report.eligible && live;
++            Self::publish_desktop_selection(&self.client_shell_boot_id, id, client);
+         }
+     }
+ 
+diff --git a/src/server/headless/surface_interest.rs b/src/server/headless/surface_interest.rs
+index 47235300..3e8b81c9 100644
+--- a/src/server/headless/surface_interest.rs
++++ b/src/server/headless/surface_interest.rs
+@@ -48,6 +48,11 @@ impl HeadlessServer {
+             }
+             (changed, client.shell_projection_revision)
+         };
++        if active && !changed {
++            // A fresh activation lease invalidates prior input readiness even
++            // when it selects the same pane on an already-active surface.
++            self.invalidate_client_selection(client_id);
++        }
+         self.refresh_client_selections();
+         let held_inputs = (!active && changed).then(|| {
+             self.clients
+diff --git a/src/server/headless/tests/client_selection_guard.rs b/src/server/headless/tests/client_selection_guard.rs
+new file mode 100644
+index 00000000..73016bae
+--- /dev/null
++++ b/src/server/headless/tests/client_selection_guard.rs
+@@ -0,0 +1,252 @@
++use super::client_selection::{local_shell, lookup};
++
++#[tokio::test]
++async fn selection_guard_popup_blocks_only_clients_on_the_owning_tab() {
++    let (mut server, mut input) = guarded_runtime();
++    let popup_tab = server.app.state.workspaces[0].test_add_tab(Some("popup"));
++    server.app.state.ensure_test_terminals();
++    local_shell(&mut server, 2, popup_tab);
++    server.clients.get_mut(&1).unwrap().desktop_input_supported = true;
++    let initial = server.client_selection(1).unwrap();
++    report(&mut server, 1, &initial.revision, true);
++    let before = guard(&mut server);
++    let popup_runtime = crate::terminal::TerminalRuntime::test_with_screen_bytes(40, 12, b"POPUP");
++    server.app.install_test_popup_runtime(popup_runtime);
++    server.popup_owner_tab_id = server.app.public_tab_id(0, popup_tab);
++    server.refresh_client_selections();
++    let normal_pane = server.client_selection(1).unwrap();
++    assert_eq!(before["revision"], normal_pane.revision);
++    let sent = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":normal_pane.pane_id,"text":"normal","selection_guard":before}),
++    );
++    assert!(sent.get("error").is_none(), "{sent}");
++    assert_eq!(input.try_recv().unwrap(), Bytes::from_static(b"normal"));
++    let selected = server.client_selection(2).unwrap();
++    // Even an affirmative frontend report cannot override server-owned modal capture.
++    server.clients.get_mut(&2).unwrap().desktop_input_supported = true;
++    server.apply_desktop_input_eligibility(
++        2,
++        protocol::endpoint::DesktopInputEligibility {
++            generation: 1,
++            selection_revision: selected.revision,
++            eligible: true,
++        },
++    );
++    let clients = lookup(&mut server, "client.list", serde_json::json!({}));
++    let owner = &clients["result"]["clients"][1];
++    let rejected = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":owner["selection"]["pane_id"],"text":"blocked","selection_guard":{"client_id":owner["client_id"],"revision":owner["selection"]["revision"]}}),
++    );
++    assert_eq!(rejected["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++}
++
++#[tokio::test]
++async fn selection_guard_new_activation_epoch_disarms_an_already_active_surface() {
++    let (mut server, mut input) = guarded_runtime();
++    server.clients.get_mut(&1).unwrap().desktop_input_supported = true;
++    let initial = server.client_selection(1).unwrap();
++    report(&mut server, 1, &initial.revision, true);
++    let old = guard(&mut server);
++    server.set_client_shell_surface_active(1, true).unwrap();
++    let response = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":initial.pane_id,"text":"blocked","selection_guard":old}),
++    );
++    assert_eq!(response["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++}
++
++#[tokio::test]
++async fn selection_guard_shared_tab_focus_aba_retires_proof_without_input() {
++    let (mut server, mut input) = guarded_runtime();
++    let original = server.app.state.workspaces[0].tabs[0].layout.focused();
++    let other = server.app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
++    server.app.state.workspaces[0].tabs[0]
++        .layout
++        .focus_pane(original);
++    server.app.state.ensure_test_terminals();
++    local_shell(&mut server, 2, 0);
++    server.refresh_client_selections();
++    server.clients.get_mut(&1).unwrap().desktop_input_supported = true;
++    let initial = server.client_selection(1).unwrap();
++    report(&mut server, 1, &initial.revision, true);
++    let before = guard(&mut server);
++    let second_before = server.client_selection(2).unwrap();
++    for selected in [other, original] {
++        let pane_id = server.app.public_pane_id(0, selected).unwrap();
++        let response = lookup(
++            &mut server,
++            "pane.focus",
++            serde_json::json!({"pane_id":pane_id}),
++        );
++        assert!(response.get("error").is_none(), "{response}");
++    }
++    assert_ne!(
++        second_before.revision,
++        server.client_selection(2).unwrap().revision
++    );
++    report(&mut server, 2, before["revision"].as_str().unwrap(), true);
++    let now = guard(&mut server);
++    let response = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":initial.pane_id,"text":"blocked","selection_guard":now}),
++    );
++    assert_eq!(response["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++    server.app.state.assert_invariants_for_test();
++}
++use super::*;
++
++fn guarded_runtime() -> (HeadlessServer, tokio::sync::mpsc::Receiver<Bytes>) {
++    let mut server = test_headless_server();
++    let input = install_focused_test_runtime(&mut server, b"");
++    local_shell(&mut server, 1, 0);
++    (server, input)
++}
++
++fn guard(server: &mut HeadlessServer) -> serde_json::Value {
++    let clients = lookup(server, "client.list", serde_json::json!({}));
++    let client = &clients["result"]["clients"][0];
++    serde_json::json!({"client_id":client["client_id"],"revision":client["selection"]["revision"]})
++}
++
++#[tokio::test]
++async fn stale_selection_guard_sends_no_text_or_partial_keys() {
++    let (mut server, mut input) = guarded_runtime();
++    let pane = server.client_selection(1).unwrap().pane_id;
++    for (method, payload) in [
++        ("pane.send_text", serde_json::json!({"text":"unwanted"})),
++        (
++            "pane.send_keys",
++            serde_json::json!({"keys":["ctrl+c","ctrl+x"]}),
++        ),
++    ] {
++        let mut params = payload;
++        params["pane_id"] = pane.clone().into();
++        params["selection_guard"] =
++            serde_json::json!({"client_id":"disconnected","revision":"old"});
++        let result = lookup(&mut server, method, params);
++        assert_eq!(
++            result["error"]["code"], "client_selection_stale",
++            "{result}"
++        );
++        assert!(input.try_recv().is_err());
++    }
++}
++
++#[tokio::test]
++async fn selection_guard_requires_negotiated_eligibility_and_preserves_legacy_input() {
++    let (mut server, mut input) = guarded_runtime();
++    let pane = server.client_selection(1).unwrap().pane_id;
++    let proof = guard(&mut server);
++    let rejected = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":pane,"text":"blocked","selection_guard":proof}),
++    );
++    assert_eq!(rejected["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++    let legacy = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":pane,"text":"legacy"}),
++    );
++    assert!(legacy.get("error").is_none(), "{legacy}");
++    assert_eq!(input.try_recv().unwrap(), Bytes::from_static(b"legacy"));
++}
++
++fn report(server: &mut HeadlessServer, generation: u64, revision: &str, eligible: bool) {
++    server.handle_server_event(ServerEvent::ClientDesktopInput {
++        client_id: 1,
++        report: protocol::endpoint::DesktopInputEligibility {
++            generation,
++            selection_revision: revision.into(),
++            eligible,
++        },
++    });
++}
++
++#[tokio::test]
++async fn selection_guard_validates_and_enqueues_in_one_turn_then_refuses_stale_report() {
++    let (mut server, mut input) = guarded_runtime();
++    server.clients.get_mut(&1).unwrap().desktop_input_supported = true;
++    let old = server.client_selection(1).unwrap();
++    report(&mut server, 1, &old.revision, true);
++    let proof = guard(&mut server);
++    let pane = server.client_selection(1).unwrap().pane_id;
++    let sent = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":pane,"text":"once","selection_guard":proof}),
++    );
++    assert!(sent.get("error").is_none(), "{sent}");
++    assert_eq!(input.try_recv().unwrap(), Bytes::from_static(b"once"));
++    assert!(input.try_recv().is_err());
++    let proof = guard(&mut server);
++    let sent = lookup(
++        &mut server,
++        "pane.send_keys",
++        serde_json::json!({"pane_id":pane,"keys":["ctrl+c"],"selection_guard":proof}),
++    );
++    assert!(sent.get("error").is_none(), "{sent}");
++    assert_eq!(input.try_recv().unwrap(), Bytes::from_static(b"\x03"));
++    assert!(input.try_recv().is_err());
++    let current = server.client_selection(1).unwrap();
++    report(&mut server, 2, &current.revision, false);
++    report(&mut server, 1, &old.revision, true);
++    let proof = guard(&mut server);
++    let rejected = lookup(
++        &mut server,
++        "pane.send_keys",
++        serde_json::json!({"pane_id":pane,"keys":["ctrl+c","ctrl+x"],"selection_guard":proof}),
++    );
++    assert_eq!(rejected["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++}
++
++#[tokio::test]
++async fn selection_guard_rejects_changed_selection_wrong_pane_disconnect_and_app_bypass() {
++    let (mut server, mut input) = guarded_runtime();
++    server.clients.get_mut(&1).unwrap().desktop_input_supported = true;
++    let initial = server.client_selection(1).unwrap();
++    report(&mut server, 1, &initial.revision, true);
++    let proof = guard(&mut server);
++    let params =
++        serde_json::json!({"pane_id":initial.pane_id,"text":"blocked","selection_guard":proof});
++    let request = serde_json::from_value(
++        serde_json::json!({"id":"bypass","method":"pane.send_text","params":params}),
++    )
++    .unwrap();
++    let response: serde_json::Value = serde_json::from_str(
++        &server
++            .app
++            .handle_api_request_after_internal_events_drained(request),
++    )
++    .unwrap();
++    assert!(response.get("error").is_some());
++    assert!(input.try_recv().is_err());
++    let wrong = lookup(
++        &mut server,
++        "pane.send_text",
++        serde_json::json!({"pane_id":"wMISSING:pMISSING","text":"blocked","selection_guard":proof}),
++    );
++    assert_eq!(wrong["error"]["code"], "client_selection_stale");
++    server.set_client_shell_surface_active(1, false).unwrap();
++    server.set_client_shell_surface_active(1, true).unwrap();
++    let after = server.client_selection(1).unwrap();
++    assert_ne!(proof["revision"], after.revision);
++    report(&mut server, 2, proof["revision"].as_str().unwrap(), true);
++    let rejected = lookup(&mut server, "pane.send_text", params.clone());
++    assert_eq!(rejected["error"]["code"], "client_selection_stale");
++    server.remove_client(1);
++    let rejected = lookup(&mut server, "pane.send_text", params);
++    assert_eq!(rejected["error"]["code"], "client_selection_stale");
++    assert!(input.try_recv().is_err());
++}
+diff --git a/src/server/headless/tests/mod.rs b/src/server/headless/tests/mod.rs
+index 2eb8a80b..ac1d3296 100644
+--- a/src/server/headless/tests/mod.rs
++++ b/src/server/headless/tests/mod.rs
+@@ -1,6 +1,7 @@
+ use super::*;
+ 
+ mod client_selection;
++mod client_selection_guard;
+ 
+ mod event_fairness;
+ mod native_graphics;
+@@ -897,6 +898,7 @@ async fn client_shell_attach_seeds_workspace() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -931,6 +933,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
+     let (writer, control_rx, _render_rx) = test_client_writer();
+     server.handle_server_event(ServerEvent::ClientShellConnected {
+         local_process: None,
++        desktop_input_supported: false,
+         client_id: 78,
+         surface_cols: 80,
+         surface_rows: 24,
+@@ -991,6 +994,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1210,6 +1214,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1314,6 +1319,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1483,6 +1489,7 @@ fn connect_test_shell(
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -2089,6 +2096,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -2115,6 +2123,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -3036,6 +3045,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -3284,6 +3294,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -6737,6 +6748,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+diff --git a/src/server/headless/tests/surface_interest.rs b/src/server/headless/tests/surface_interest.rs
+index 90fad211..4097a6a1 100644
+--- a/src/server/headless/tests/surface_interest.rs
++++ b/src/server/headless/tests/surface_interest.rs
+@@ -65,6 +65,7 @@ async fn metadata_only_shell_is_isolated_until_surface_activation() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -282,6 +283,7 @@ async fn background_surface_activation_preserves_focused_viewer_geometry() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -397,6 +399,7 @@ async fn presentation_sync_epoch_replays_modes_and_title() {
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -515,6 +518,7 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
+     assert!(
+         source_server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -540,6 +544,7 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
+     assert!(
+         target_server.handle_server_event(ServerEvent::ClientShellConnected {
+             local_process: None,
++            desktop_input_supported: false,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+diff --git a/src/update.rs b/src/update.rs
+index c9586942..1c7faa8b 100644
+--- a/src/update.rs
++++ b/src/update.rs
+@@ -3048,6 +3048,7 @@ mod tests {
+             protocol: Some(2),
+             capabilities: Some(crate::api::schema::ServerCapabilities {
+                 client_selection: false,
++                client_selection_guard: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(
+@@ -3065,6 +3066,7 @@ mod tests {
+         let incompatible_generation = crate::api::RuntimeStatus {
+             capabilities: Some(crate::api::schema::ServerCapabilities {
+                 client_selection: false,
++                client_selection_guard: false,
+                 endpoint_protocol_generation: Some(
+                     crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION + 1,
+                 ),
+@@ -3125,6 +3127,7 @@ mod tests {
+                 protocol: Some(76),
+                 capabilities: Some(crate::api::schema::ServerCapabilities {
+                     client_selection: false,
++                    client_selection_guard: false,
+                     live_handoff: true,
+                     detached_server_daemon: true,
+                     endpoint_protocol_generation: Some(
+@@ -3385,6 +3388,7 @@ mod tests {
+                 protocol: Some(76),
+                 capabilities: Some(crate::api::schema::ServerCapabilities {
+                     client_selection: false,
++                    client_selection_guard: false,
+                     live_handoff: true,
+                     detached_server_daemon: true,
+                     endpoint_protocol_generation: Some(
+diff --git a/tests/cli/clients.rs b/tests/cli/clients.rs
+index 83a483b5..d9ac6b24 100644
+--- a/tests/cli/clients.rs
++++ b/tests/cli/clients.rs
+@@ -1,5 +1,102 @@
+ use super::harness::*;
+ 
++#[test]
++fn unguarded_literal_text_keeps_a_leading_double_dash() {
++    let base = unique_test_dir();
++    fs::create_dir_all(&base).unwrap();
++    let socket = base.join("api.sock");
++    let listener = UnixListener::bind(&socket).unwrap();
++    let server = thread::spawn(move || {
++        let (mut stream, line) = accept_fake_cli_operation(&listener);
++        writeln!(
++            stream,
++            "{}",
++            serde_json::json!({"id":"cli:request","result":{"type":"ok"}})
++        )
++        .unwrap();
++        serde_json::from_str::<serde_json::Value>(&line).unwrap()
++    });
++    let output = run_cli(&socket, &["pane", "send-text", "w1:p1", "--", "literal"]);
++    assert!(output.status.success());
++    let request = server.join().unwrap();
++    assert_eq!(request["params"]["text"], "-- literal");
++    assert!(request["params"].get("selection_guard").is_none());
++    cleanup_test_base(&base);
++}
++
++#[test]
++fn guarded_input_cli_sends_a_guard_and_keeps_literal_payload() {
++    for (command, payload) in [
++        ("send-text", "literal --client text"),
++        ("send-keys", "ctrl+c"),
++    ] {
++        let base = unique_test_dir();
++        fs::create_dir_all(&base).unwrap();
++        let socket = base.join("api.sock");
++        let listener = UnixListener::bind(&socket).unwrap();
++        let server = thread::spawn(move || {
++            let (mut stream, line) = accept_fake_cli_operation(&listener);
++            writeln!(
++                stream,
++                "{}",
++                serde_json::json!({"id":"cli:request","result":{"type":"ok"}})
++            )
++            .unwrap();
++            serde_json::from_str::<serde_json::Value>(&line).unwrap()
++        });
++        let output = run_cli(
++            &socket,
++            &[
++                "pane",
++                command,
++                "w1:p1",
++                "--client",
++                "boot:1",
++                "--selection-revision",
++                "boot:1:2",
++                "--",
++                payload,
++            ],
++        );
++        assert!(
++            output.status.success(),
++            "{}",
++            String::from_utf8_lossy(&output.stderr)
++        );
++        let request = server.join().unwrap();
++        assert_eq!(
++            request["params"]["selection_guard"],
++            serde_json::json!({"client_id":"boot:1","revision":"boot:1:2"})
++        );
++        if command == "send-text" {
++            assert_eq!(request["params"]["text"], payload);
++        } else {
++            assert_eq!(request["params"]["keys"], serde_json::json!([payload]));
++        }
++        cleanup_test_base(&base);
++    }
++}
++
++#[test]
++fn guarded_input_cli_rejects_partial_guard_before_connecting() {
++    for command in ["send-text", "send-keys"] {
++        for flags in [
++            vec!["--client", "boot:1"],
++            vec!["--selection-revision", "boot:1:2"],
++        ] {
++            let mut args = vec!["pane", command, "w1:p1"];
++            args.extend(flags);
++            args.push("payload");
++            assert_eq!(
++                run_cli(Path::new("/tmp/herdr-no-guard-api.sock"), &args)
++                    .status
++                    .code(),
++                Some(2)
++            );
++        }
++    }
++}
++
+ #[test]
+ fn client_lookup_cli_uses_selected_named_session_and_reports_missing_identity() {
+     let base = unique_test_dir();
+diff --git a/tests/client_mode.rs b/tests/client_mode.rs
+index ec1fabfb..c33ffb1e 100644
+--- a/tests/client_mode.rs
++++ b/tests/client_mode.rs
+@@ -65,6 +65,26 @@ fn client_selection_lookup_identifies_real_frontend_and_rejects_reused_pid_start
+         send_json_request(&api, &reused.to_string())["error"]["code"],
+         "client_not_found"
+     );
++    // An empty guarded payload observes real frontend readiness without typing
++    // into the shell. Waiting here is test setup, not a retry in the CLI.
++    let deadline = Instant::now() + Duration::from_secs(5);
++    loop {
++        let selected = send_json_request(&api, &request.to_string())["result"]["client"].clone();
++        let operation = serde_json::json!({"id":"guard","method":"pane.send_text","params":{
++            "pane_id":selected["selection"]["pane_id"], "text":"",
++            "selection_guard":{"client_id":selected["client_id"],"revision":selected["selection"]["revision"]}
++        }});
++        let response = send_json_request(&api, &operation.to_string());
++        if response.get("error").is_none() {
++            break;
++        }
++        assert_eq!(response["error"]["code"], "client_selection_stale");
++        assert!(
++            Instant::now() < deadline,
++            "real frontend did not become eligible: {response}"
++        );
++        thread::sleep(Duration::from_millis(20));
++    }
+     drop(client);
+     drop(server);
+     cleanup_test_base(&base);
+-- 
+2.56.1
+

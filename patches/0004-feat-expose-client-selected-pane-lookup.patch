@@ -1,0 +1,1820 @@
+From 371c2716b09fc59e0f6ccd202d8cdca41fe65b9c Mon Sep 17 00:00:00 2001
+From: ntwest <7564298+ntwest@users.noreply.github.com>
+Date: Sat, 7 Nov 2026 07:50:22 -0500
+Subject: [PATCH] feat: expose client selected pane lookup
+
+---
+ docs/next/CHANGELOG.md                        |   3 +
+ docs/next/api/herdr-api.schema.json           | 159 ++++++++++++
+ .../src/content/docs/cli-reference.mdx        |  18 ++
+ .../website/src/content/docs/socket-api.mdx   |  15 +-
+ src/api/schema.rs                             |   6 +
+ src/api/schema/clients.rs                     |  41 +++
+ src/api/schema/response.rs                    |   6 +
+ src/api/schema/server.rs                      |   2 +
+ src/api/schema/tests.rs                       |  19 ++
+ src/api/server.rs                             |   4 +
+ src/app/api.rs                                |   7 +
+ src/cli.rs                                    |   2 +
+ src/cli/client.rs                             |  59 +++++
+ src/cli/spec.rs                               |  14 +
+ src/cli/status.rs                             |   1 +
+ src/platform/linux.rs                         |   3 +
+ src/platform/linux/client_identity.rs         | 134 ++++++++++
+ src/platform/mod.rs                           |  13 +
+ src/server/client_accept.rs                   |   4 +-
+ src/server/client_selection.rs                |  81 ++++++
+ src/server/client_transport.rs                |   7 +
+ src/server/clients.rs                         |   4 +
+ src/server/headless.rs                        |  19 +-
+ src/server/headless/client_selection.rs       | 142 +++++++++++
+ src/server/headless/client_views.rs           |  10 +
+ src/server/headless/surface_interest.rs       |   1 +
+ src/server/headless/tests/client_selection.rs | 239 ++++++++++++++++++
+ src/server/headless/tests/mod.rs              |  13 +
+ src/server/headless/tests/surface_interest.rs |   5 +
+ src/server/mod.rs                             |   1 +
+ src/update.rs                                 |   4 +
+ tests/cli/clients.rs                          |  55 ++++
+ tests/cli/mod.rs                              |   1 +
+ tests/client_mode.rs                          |  34 +++
+ 34 files changed, 1121 insertions(+), 5 deletions(-)
+ create mode 100644 src/api/schema/clients.rs
+ create mode 100644 src/cli/client.rs
+ create mode 100644 src/platform/linux/client_identity.rs
+ create mode 100644 src/server/client_selection.rs
+ create mode 100644 src/server/headless/client_selection.rs
+ create mode 100644 src/server/headless/tests/client_selection.rs
+ create mode 100644 tests/cli/clients.rs
+
+diff --git a/docs/next/CHANGELOG.md b/docs/next/CHANGELOG.md
+index c0a8e1db..8c5ee056 100644
+--- a/docs/next/CHANGELOG.md
++++ b/docs/next/CHANGELOG.md
+@@ -2,6 +2,9 @@
+ 
+ ## Unreleased
+ 
++### Added
++- `client list` and `client info` expose a local Linux client's selected pane and revision without relying on server-global focus.
++
+ ## [0.9.5] - 2026-10-14
+ 
+ This is a hotfix release for v0.9.4. See the v0.9.4 notes for the full feature release: https://github.com/herdrdev/herdr/releases/tag/v0.9.4
+diff --git a/docs/next/api/herdr-api.schema.json b/docs/next/api/herdr-api.schema.json
+index 988debf5..9e3bd856 100644
+--- a/docs/next/api/herdr-api.schema.json
++++ b/docs/next/api/herdr-api.schema.json
+@@ -1695,6 +1695,32 @@
+           ],
+           "type": "object"
+         },
++        "ClientGetParams": {
++          "additionalProperties": false,
++          "properties": {
++            "client_id": {
++              "type": [
++                "string",
++                "null"
++              ]
++            },
++            "pid": {
++              "format": "uint32",
++              "minimum": 0,
++              "type": [
++                "integer",
++                "null"
++              ]
++            },
++            "process_start_time": {
++              "type": [
++                "string",
++                "null"
++              ]
++            }
++          },
++          "type": "object"
++        },
+         "ClientShellSurfaceSetParams": {
+           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
+           "properties": {
+@@ -4759,6 +4785,38 @@
+           ],
+           "type": "object"
+         },
++        {
++          "properties": {
++            "method": {
++              "const": "client.list",
++              "type": "string"
++            },
++            "params": {
++              "$ref": "#/schemas/request/$defs/EmptyParams"
++            }
++          },
++          "required": [
++            "method",
++            "params"
++          ],
++          "type": "object"
++        },
++        {
++          "properties": {
++            "method": {
++              "const": "client.get",
++              "type": "string"
++            },
++            "params": {
++              "$ref": "#/schemas/request/$defs/ClientGetParams"
++            }
++          },
++          "required": [
++            "method",
++            "params"
++          ],
++          "type": "object"
++        },
+         {
+           "properties": {
+             "method": {
+@@ -6870,6 +6928,68 @@
+           ],
+           "type": "string"
+         },
++        "ClientInfo": {
++          "properties": {
++            "client_id": {
++              "type": "string"
++            },
++            "mode": {
++              "type": "string"
++            },
++            "pid": {
++              "format": "uint32",
++              "minimum": 0,
++              "type": [
++                "integer",
++                "null"
++              ]
++            },
++            "process_start_time": {
++              "type": [
++                "string",
++                "null"
++              ]
++            },
++            "selection": {
++              "anyOf": [
++                {
++                  "$ref": "#/schemas/success_response/$defs/ClientSelection"
++                },
++                {
++                  "type": "null"
++                }
++              ]
++            }
++          },
++          "required": [
++            "client_id",
++            "mode"
++          ],
++          "type": "object"
++        },
++        "ClientSelection": {
++          "properties": {
++            "pane_id": {
++              "type": "string"
++            },
++            "revision": {
++              "type": "string"
++            },
++            "tab_id": {
++              "type": "string"
++            },
++            "workspace_id": {
++              "type": "string"
++            }
++          },
++          "required": [
++            "workspace_id",
++            "tab_id",
++            "pane_id",
++            "revision"
++          ],
++          "type": "object"
++        },
+         "ClientWindowTitleReason": {
+           "enum": [
+             "set",
+@@ -9280,6 +9400,41 @@
+         },
+         "ResponseResult": {
+           "oneOf": [
++            {
++              "properties": {
++                "client": {
++                  "$ref": "#/schemas/success_response/$defs/ClientInfo"
++                },
++                "type": {
++                  "const": "client_info",
++                  "type": "string"
++                }
++              },
++              "required": [
++                "type",
++                "client"
++              ],
++              "type": "object"
++            },
++            {
++              "properties": {
++                "clients": {
++                  "items": {
++                    "$ref": "#/schemas/success_response/$defs/ClientInfo"
++                  },
++                  "type": "array"
++                },
++                "type": {
++                  "const": "client_list",
++                  "type": "string"
++                }
++              },
++              "required": [
++                "type",
++                "clients"
++              ],
++              "type": "object"
++            },
+             {
+               "properties": {
+                 "capabilities": {
+@@ -10590,6 +10745,10 @@
+         },
+         "ServerCapabilities": {
+           "properties": {
++            "client_selection": {
++              "default": false,
++              "type": "boolean"
++            },
+             "detached_server_daemon": {
+               "default": false,
+               "type": "boolean"
+diff --git a/docs/next/website/src/content/docs/cli-reference.mdx b/docs/next/website/src/content/docs/cli-reference.mdx
+index d5ee1423..ff5d507a 100644
+--- a/docs/next/website/src/content/docs/cli-reference.mdx
++++ b/docs/next/website/src/content/docs/cli-reference.mdx
+@@ -131,6 +131,24 @@ herdr server reload-agent-manifests
+ 
+ `herdr server` runs the headless server explicitly. Use it for supervised or service-style setups. `reload-config` applies reloadable settings without restarting panes. `agent-manifests` shows the active agent detection manifest sources, cached remote versions, and last remote update results. `update-agent-manifests` fetches remote manifest updates immediately, reloads them into the running server, and prints the updated manifest status; pass `--json` for the raw status response. `reload-agent-manifests` reloads agent detection manifests into the running server after local override edits.
+ 
++Desktop tools can inspect one local Linux client's server-accepted pane selection:
++
++```bash
++herdr --session work client list
++herdr --session work client info --pid 1234 --start-time 987654
++herdr --session work client info --client CLIENT_ID
++```
++
++Use exactly one selector. `--start-time` is field 22 from Linux `/proc/PID/stat`, in start ticks.
++The result includes an opaque client ID and selection revision. Recheck both process identities,
++the active desktop window, session, pane, and revision before acting. A revision changes even when
++selection moves away and back. Clients on the same tab share pane focus.
++
++Missing or unsupported client selection is `null`; never substitute the server-global focused pane.
++Identity requires a directly connected frontend using the same executable as the server.
++SSH, relays, tmux, and other platforms do not provide this proof. Server acceptance does not confirm
++that the frontend displayed the pane. Plain `herdr client` still attaches the interactive client.
++
+ ## Notifications
+ 
+ ```bash
+diff --git a/docs/next/website/src/content/docs/socket-api.mdx b/docs/next/website/src/content/docs/socket-api.mdx
+index 547415a6..59facad8 100644
+--- a/docs/next/website/src/content/docs/socket-api.mdx
++++ b/docs/next/website/src/content/docs/socket-api.mdx
+@@ -92,13 +92,26 @@ herdr pane read w1:p2 --source recent --lines 50
+ 
+ ## Raw methods
+ 
++`client.list` takes empty params and returns `client_list` with a `clients` array.
++`client.get` takes either `client_id` or the pair `pid` and `process_start_time`.
++It returns `client_info` with one `client`. Each record contains `client_id`, nullable `pid`
++and `process_start_time`, `mode`, and nullable `selection`. A selection contains `workspace_id`,
++`tab_id`, `pane_id`, and an opaque `revision`. Check the default-false `client_selection` ping capability.
++
++Client queries use the existing owner-only API socket. They do not return terminal contents or
++process environments. `client_not_found`, `client_ambiguous`, and `invalid_params` distinguish
++missing connections, multiple process matches, and invalid selectors. Unsupported local identity
++or unresolved selection returns null fields. Connection IDs and proofs expire on reconnect,
++server restart, or handoff. Selection comes from that client's explicit active workspace and tab,
++with shared pane focus within each tab. It never falls back to global focus.
++
+ Raw socket method names use dot notation:
+ 
+ | Area | Methods |
+ | --- | --- |
+ | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
+ | Notification | `notification.show` |
+-| Client | `client.window_title.set`, `client.window_title.clear` |
++| Client | `client.list`, `client.get`, `client.window_title.set`, `client.window_title.clear` |
+ | Session | `session.snapshot` |
+ | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
+ | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
+diff --git a/src/api/schema.rs b/src/api/schema.rs
+index bf73da84..a3fb4af1 100644
+--- a/src/api/schema.rs
++++ b/src/api/schema.rs
+@@ -1,6 +1,7 @@
+ use serde::{Deserialize, Serialize};
+ 
+ pub mod agents;
++pub mod clients;
+ pub mod commands;
+ pub mod common;
+ pub mod events;
+@@ -15,6 +16,7 @@ pub mod workspaces;
+ pub mod worktrees;
+ 
+ pub use agents::*;
++pub use clients::*;
+ pub use commands::*;
+ pub use common::*;
+ pub use events::*;
+@@ -47,6 +49,10 @@ pub struct Request {
+ pub enum Method {
+     #[serde(rename = "ping")]
+     Ping(PingParams),
++    #[serde(rename = "client.list")]
++    ClientList(EmptyParams),
++    #[serde(rename = "client.get")]
++    ClientGet(ClientGetParams),
+     #[serde(rename = "server.stop")]
+     ServerStop(EmptyParams),
+     #[serde(rename = "server.live_handoff")]
+diff --git a/src/api/schema/clients.rs b/src/api/schema/clients.rs
+new file mode 100644
+index 00000000..5e248d24
+--- /dev/null
++++ b/src/api/schema/clients.rs
+@@ -0,0 +1,41 @@
++use serde::{Deserialize, Serialize};
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
++#[serde(deny_unknown_fields)]
++pub struct ClientGetParams {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub client_id: Option<String>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub pid: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub process_start_time: Option<String>,
++}
++
++impl ClientGetParams {
++    pub(crate) fn valid(&self) -> bool {
++        match (&self.client_id, self.pid, &self.process_start_time) {
++            (Some(id), None, None) => !id.is_empty(),
++            (None, Some(pid), Some(start)) => {
++                pid > 0 && !start.is_empty() && start.bytes().all(|b| b.is_ascii_digit())
++            }
++            _ => false,
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
++pub struct ClientInfo {
++    pub client_id: String,
++    pub pid: Option<u32>,
++    pub process_start_time: Option<String>,
++    pub mode: String,
++    pub selection: Option<ClientSelection>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
++pub struct ClientSelection {
++    pub workspace_id: String,
++    pub tab_id: String,
++    pub pane_id: String,
++    pub revision: String,
++}
+diff --git a/src/api/schema/response.rs b/src/api/schema/response.rs
+index 4d6efe10..bcd84d42 100644
+--- a/src/api/schema/response.rs
++++ b/src/api/schema/response.rs
+@@ -42,6 +42,12 @@ pub struct ErrorBody {
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+ #[serde(tag = "type", rename_all = "snake_case")]
+ pub enum ResponseResult {
++    ClientInfo {
++        client: super::clients::ClientInfo,
++    },
++    ClientList {
++        clients: Vec<super::clients::ClientInfo>,
++    },
+     Pong {
+         version: String,
+         protocol: u32,
+diff --git a/src/api/schema/server.rs b/src/api/schema/server.rs
+index 1adb62f5..02cc575f 100644
+--- a/src/api/schema/server.rs
++++ b/src/api/schema/server.rs
+@@ -21,6 +21,8 @@ pub struct ServerSshAgentRegisterParams {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+ pub struct ServerCapabilities {
++    #[serde(default)]
++    pub client_selection: bool,
+     pub live_handoff: bool,
+     #[serde(default)]
+     pub detached_server_daemon: bool,
+diff --git a/src/api/schema/tests.rs b/src/api/schema/tests.rs
+index 44babc7b..6192ce4e 100644
+--- a/src/api/schema/tests.rs
++++ b/src/api/schema/tests.rs
+@@ -2,6 +2,24 @@ use std::collections::HashMap;
+ 
+ use super::*;
+ 
++#[test]
++fn client_selection_requests_results_and_legacy_capabilities_round_trip() {
++    for params in [
++        serde_json::json!({"client_id":"boot:7"}),
++        serde_json::json!({"pid":1234,"process_start_time":"987654"}),
++    ] {
++        let value = serde_json::json!({"id":"lookup","method":"client.get","params":params});
++        let request: Request = serde_json::from_value(value.clone()).unwrap();
++        assert_eq!(serde_json::to_value(request).unwrap(), value);
++    }
++    let value = serde_json::json!({"id":"lookup","result":{"type":"client_info","client":{"client_id":"boot:7","pid":null,"process_start_time":null,"mode":"future","selection":null}}});
++    let result: SuccessResponse = serde_json::from_value(value.clone()).unwrap();
++    assert_eq!(serde_json::to_value(result).unwrap(), value);
++    let old: ServerCapabilities =
++        serde_json::from_value(serde_json::json!({"live_handoff":false})).unwrap();
++    assert!(!old.client_selection);
++}
++
+ fn protocol_schema_entry<T: schemars::JsonSchema>(name: &str) -> serde_json::Value {
+     let mut schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+     rewrite_schema_refs(&mut schema, name);
+@@ -721,6 +739,7 @@ fn success_response_round_trips() {
+             version: "0.1.2".into(),
+             protocol: 6,
+             capabilities: Some(ServerCapabilities {
++                client_selection: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(1),
+diff --git a/src/api/server.rs b/src/api/server.rs
+index 089375eb..0b121acd 100644
+--- a/src/api/server.rs
++++ b/src/api/server.rs
+@@ -69,6 +69,7 @@ pub(crate) fn start_server_with_stop_control(
+ 
+ fn default_capabilities() -> Option<ServerCapabilities> {
+     Some(ServerCapabilities {
++        client_selection: cfg!(target_os = "linux"),
+         live_handoff: crate::platform::capabilities().live_handoff,
+         detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
+         endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+@@ -603,6 +604,8 @@ fn handle_request(
+ 
+ pub(crate) fn api_method_name(method: &Method) -> &'static str {
+     match method {
++        Method::ClientList(_) => "client.list",
++        Method::ClientGet(_) => "client.get",
+         Method::Ping(_) => "ping",
+         Method::ServerStop(_) => "server.stop",
+         Method::ServerLiveHandoff(_) => "server.live_handoff",
+@@ -1494,6 +1497,7 @@ mod tests {
+             },
+             &tx,
+             Some(ServerCapabilities {
++                client_selection: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(
+diff --git a/src/app/api.rs b/src/app/api.rs
+index 84df71c5..bf1dfa8f 100644
+--- a/src/app/api.rs
++++ b/src/app/api.rs
+@@ -1058,6 +1058,13 @@ impl App {
+                     },
+                 );
+             }
++            Method::ClientGet(_) | Method::ClientList(_) => {
++                return responses::encode_error(
++                    request.id,
++                    "unsupported_method",
++                    "client queries require the server runtime",
++                );
++            }
+             Method::SessionSnapshot(_) => return self.handle_session_snapshot(request.id),
+             Method::WorkspaceList(_) => return self.handle_workspace_list(request.id),
+             Method::WorkspaceGet(target) => return self.handle_workspace_get(request.id, target),
+diff --git a/src/cli.rs b/src/cli.rs
+index 3dbdceaf..92e0742e 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -24,6 +24,7 @@ macro_rules! println {
+ 
+ mod agent;
+ mod api;
++mod client;
+ mod completion;
+ mod integration;
+ mod machine;
+@@ -115,6 +116,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
+             exit_code
+         }
+         "api" => api::run_api_command(&args[2..])?,
++        "client" if args.len() > 2 => client::run_client_command(&args[2..])?,
+         "status" => status::run_status_command(&args[2..])?,
+         "completion" | "completions" => completion::run_completion_command(&args[2..])?,
+         "config" => run_config_command(&args[2..])?,
+diff --git a/src/cli/client.rs b/src/cli/client.rs
+new file mode 100644
+index 00000000..5456c474
+--- /dev/null
++++ b/src/cli/client.rs
+@@ -0,0 +1,59 @@
++use crate::api::schema::{ClientGetParams, EmptyParams, Method, Request};
++
++pub(super) fn run_client_command(args: &[String]) -> std::io::Result<i32> {
++    let method = match args.split_first() {
++        Some((command, [])) if command == "list" => Method::ClientList(EmptyParams {}),
++        Some((command, options)) if command == "info" => {
++            let params = match parse_info(options) {
++                Ok(params) => params,
++                Err(error) => {
++                    eprintln!("{error}");
++                    return Ok(2);
++                }
++            };
++            Method::ClientGet(params)
++        }
++        _ => {
++            eprintln!("usage: herdr client list | info --client ID | info --pid N --start-time T");
++            return Ok(2);
++        }
++    };
++    super::print_response(&super::send_request(&Request {
++        id: match method {
++            Method::ClientList(_) => "cli:client:list",
++            _ => "cli:client:info",
++        }
++        .into(),
++        method,
++    })?)
++}
++
++fn parse_info(args: &[String]) -> Result<ClientGetParams, String> {
++    let mut params = ClientGetParams::default();
++    let mut index = 0;
++    while index < args.len() {
++        let flag = args[index].as_str();
++        let value = args
++            .get(index + 1)
++            .ok_or_else(|| format!("missing value for {flag}"))?;
++        match flag {
++            "--client" if params.client_id.is_none() => params.client_id = Some(value.clone()),
++            "--pid" if params.pid.is_none() => {
++                params.pid = Some(
++                    value
++                        .parse()
++                        .map_err(|_| "pid must be a positive integer")?,
++                )
++            }
++            "--start-time" if params.process_start_time.is_none() => {
++                params.process_start_time = Some(value.clone())
++            }
++            _ => return Err(format!("unknown or repeated option: {flag}")),
++        }
++        index += 2;
++    }
++    if !params.valid() {
++        return Err("use --client ID or --pid N with --start-time T".into());
++    }
++    Ok(params)
++}
+diff --git a/src/cli/spec.rs b/src/cli/spec.rs
+index 9a503a18..4093710f 100644
+--- a/src/cli/spec.rs
++++ b/src/cli/spec.rs
+@@ -37,6 +37,7 @@ pub(super) fn command() -> Command {
+         .subcommand(machine::command())
+         .subcommand(server_command())
+         .subcommand(api_command())
++        .subcommand(client_command())
+         .subcommand(workspace_command())
+         .subcommand(worktree_command())
+         .subcommand(tab_command())
+@@ -195,6 +196,19 @@ fn api_command() -> Command {
+         )
+ }
+ 
++fn client_command() -> Command {
++    Command::new("client")
++        .about("Inspect connection-scoped client selection")
++        .subcommand(Command::new("list").about("List connected clients"))
++        .subcommand(
++            Command::new("info")
++                .about("Find one client by ID or local PID and start ticks")
++                .arg(option("client", "ID").conflicts_with_all(["pid", "start-time"]))
++                .arg(option("pid", "N").requires("start-time"))
++                .arg(option("start-time", "T").requires("pid")),
++        )
++}
++
+ fn workspace_command() -> Command {
+     Command::new("workspace")
+         .about("Manage workspaces over the socket API")
+diff --git a/src/cli/status.rs b/src/cli/status.rs
+index 826c8ea6..64fa6dfe 100644
+--- a/src/cli/status.rs
++++ b/src/cli/status.rs
+@@ -419,6 +419,7 @@ mod tests {
+             version: version.map(str::to_owned),
+             protocol: Some(crate::protocol::PROTOCOL_VERSION),
+             capabilities: Some(crate::api::schema::ServerCapabilities {
++                client_selection: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: endpoint_generation,
+diff --git a/src/platform/linux.rs b/src/platform/linux.rs
+index c0a05d82..db4c143b 100644
+--- a/src/platform/linux.rs
++++ b/src/platform/linux.rs
+@@ -7,6 +7,9 @@ use std::{
+     sync::OnceLock,
+ };
+ 
++mod client_identity;
++pub(crate) use client_identity::local_client_process;
++
+ pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+ 
+ use super::{
+diff --git a/src/platform/linux/client_identity.rs b/src/platform/linux/client_identity.rs
+new file mode 100644
+index 00000000..1f86d49d
+--- /dev/null
++++ b/src/platform/linux/client_identity.rs
+@@ -0,0 +1,134 @@
++use crate::platform::LocalClientProcess;
++use interprocess::local_socket::traits::StreamCommon as _;
++use std::io::{self, Read};
++
++fn start_ticks(stat: &str) -> Option<&str> {
++    let value = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
++    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())).then_some(value)
++}
++
++fn supported_environment(environ: &[u8]) -> bool {
++    !environ.split(|byte| *byte == 0).any(|entry| {
++        [
++            b"TMUX=".as_slice(),
++            b"STY=",
++            b"SSH_CONNECTION=",
++            b"SSH_CLIENT=",
++            b"SSH_TTY=",
++        ]
++        .iter()
++        .any(|prefix| entry.starts_with(prefix))
++    })
++}
++
++fn supported_command(command: &[u8]) -> bool {
++    !command.split(|byte| *byte == 0).any(|arg| {
++        arg == b"--remote" || arg.starts_with(b"--remote=") || arg == b"remote-client-bridge"
++    })
++}
++
++fn bounded_proc_read(path: &str) -> io::Result<Vec<u8>> {
++    let mut bytes = Vec::new();
++    std::fs::File::open(path)?
++        .take(128 * 1024 + 1)
++        .read_to_end(&mut bytes)?;
++    if bytes.len() > 128 * 1024 {
++        return Err(io::Error::other("process identity data exceeds limit"));
++    }
++    Ok(bytes)
++}
++
++pub(crate) fn local_client_process(
++    stream: &crate::ipc::LocalStream,
++) -> io::Result<Option<LocalClientProcess>> {
++    let credentials = stream.peer_creds()?;
++    let Some(pid) = credentials
++        .pid()
++        .and_then(|pid| u32::try_from(pid).ok())
++        .filter(|pid| *pid > 0)
++    else {
++        return Ok(None);
++    };
++    // A remote bridge has its own PID. Only the actual local frontend executable
++    // is eligible; peer credentials alone must not identify a forwarding process.
++    if std::fs::read_link(format!("/proc/{pid}/exe"))? != std::env::current_exe()? {
++        return Ok(None);
++    }
++    if std::fs::read_link(format!("/proc/{pid}/ns/pid"))?
++        != std::fs::read_link("/proc/self/ns/pid")?
++    {
++        return Ok(None);
++    }
++    let before = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
++    let Some(start) = start_ticks(&before) else {
++        return Ok(None);
++    };
++    if !supported_environment(&bounded_proc_read(&format!("/proc/{pid}/environ"))?)
++        || !supported_command(&bounded_proc_read(&format!("/proc/{pid}/cmdline"))?)
++    {
++        return Ok(None);
++    }
++    // Bounded connection-time ancestry inspection also rejects nesting when a
++    // shell has removed TMUX or SSH variables. Never run this in query/render paths.
++    let mut ancestor = pid;
++    let mut reached_root = false;
++    for _ in 0..32 {
++        let stat = std::fs::read_to_string(format!("/proc/{ancestor}/stat"))?;
++        let Some((command, fields)) = stat.rsplit_once(')') else {
++            return Ok(None);
++        };
++        let name = command
++            .split_once('(')
++            .map(|(_, name)| name)
++            .unwrap_or_default();
++        if name.starts_with("tmux") || name.starts_with("sshd") || matches!(name, "ssh" | "socat") {
++            return Ok(None);
++        }
++        let parent = fields
++            .split_whitespace()
++            .nth(1)
++            .and_then(|value| value.parse::<u32>().ok());
++        match parent {
++            Some(0 | 1) => {
++                reached_root = true;
++                break;
++            }
++            Some(parent) if parent != ancestor => ancestor = parent,
++            _ => return Ok(None),
++        }
++    }
++    if !reached_root {
++        return Ok(None);
++    }
++    let after = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
++    if start_ticks(&after) != Some(start) {
++        return Ok(None);
++    }
++    Ok(Some(LocalClientProcess {
++        pid,
++        process_start_time: start.into(),
++    }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn process_identity_parses_start_ticks_after_a_parenthesized_command() {
++        let stat =
++            "42 (command (with) spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 20";
++        assert_eq!(start_ticks(stat), Some("987654"));
++        assert_eq!(start_ticks("42 (gone) Z"), None);
++    }
++
++    #[test]
++    fn process_identity_rejects_remote_and_nested_process_evidence() {
++        assert!(!supported_environment(b"PATH=/bin\0TMUX=/tmp/tmux\0"));
++        assert!(!supported_environment(b"SSH_CONNECTION=host port\0"));
++        assert!(supported_environment(b"SSH_AUTH_SOCK=/run/agent\0"));
++        assert!(!supported_command(b"herdr\0--remote\0host\0"));
++        assert!(!supported_command(b"herdr\0remote-client-bridge\0"));
++        assert!(supported_command(b"herdr\0--session\0work\0"));
++    }
++}
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 56b286ad..6de781f2 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -3,6 +3,19 @@
+ //! Centralizes OS-dependent behavior behind a clean boundary so core
+ //! modules don't scatter `#[cfg]` branches through product logic.
+ 
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct LocalClientProcess {
++    pub(crate) pid: u32,
++    pub(crate) process_start_time: String,
++}
++
++#[cfg(not(target_os = "linux"))]
++pub(crate) fn local_client_process(
++    _stream: &crate::ipc::LocalStream,
++) -> std::io::Result<Option<LocalClientProcess>> {
++    Ok(None)
++}
++
+ #[cfg(unix)]
+ pub(crate) mod ssh_agent;
+ 
+diff --git a/src/server/client_accept.rs b/src/server/client_accept.rs
+index 34d22ef1..854ae90d 100644
+--- a/src/server/client_accept.rs
++++ b/src/server/client_accept.rs
+@@ -21,8 +21,8 @@ pub(crate) fn accept_pending_client_connections(
+         }
+         match listener.accept() {
+             Ok(stream) => {
+-                let client_id = *next_client_id;
+-                *next_client_id = next_client_id.saturating_add(1);
++                let client_id =
++                    crate::server::client_selection::allocate_connection_id(next_client_id)?;
+ 
+                 if let Err(err) = stream.set_nonblocking(true) {
+                     warn!(err = %err, "failed to set client stream nonblocking");
+diff --git a/src/server/client_selection.rs b/src/server/client_selection.rs
+new file mode 100644
+index 00000000..140d32af
+--- /dev/null
++++ b/src/server/client_selection.rs
+@@ -0,0 +1,81 @@
++//! Selection generations are runtime facts, independent of rendering and API polling.
++
++pub(crate) fn allocate_connection_id(next: &mut u64) -> std::io::Result<u64> {
++    let id = *next;
++    *next = next
++        .checked_add(1)
++        .ok_or_else(|| std::io::Error::other("client connection IDs exhausted"))?;
++    Ok(id)
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct SelectedPane {
++    pub(crate) workspace_id: String,
++    pub(crate) tab_id: String,
++    pub(crate) pane_id: String,
++}
++
++#[derive(Debug, Default)]
++pub(crate) struct SelectionState {
++    current: Option<SelectedPane>,
++    generation: u64,
++    exhausted: bool,
++}
++
++impl SelectionState {
++    pub(crate) fn update(&mut self, current: Option<SelectedPane>) {
++        if self.exhausted || self.current == current {
++            return;
++        }
++        let Some(generation) = self.generation.checked_add(1) else {
++            self.current = None;
++            self.exhausted = true;
++            return;
++        };
++        self.generation = generation;
++        self.current = current;
++    }
++
++    pub(crate) fn selection(&self, client_id: &str) -> Option<crate::api::schema::ClientSelection> {
++        let current = self.current.as_ref()?;
++        Some(crate::api::schema::ClientSelection {
++            workspace_id: current.workspace_id.clone(),
++            tab_id: current.tab_id.clone(),
++            pane_id: current.pane_id.clone(),
++            revision: format!("{client_id}:{}", self.generation),
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn pane(id: &str) -> SelectedPane {
++        SelectedPane {
++            workspace_id: "w1".into(),
++            tab_id: "w1:t1".into(),
++            pane_id: id.into(),
++        }
++    }
++
++    #[test]
++    fn selection_exhaustion_permanently_retires_proof() {
++        let mut state = SelectionState {
++            generation: u64::MAX,
++            ..Default::default()
++        };
++        state.update(Some(pane("w1:p1")));
++        assert!(state.selection("boot:1").is_none());
++        state.update(Some(pane("w1:p2")));
++        assert!(state.selection("boot:1").is_none());
++    }
++
++    #[test]
++    fn connection_numbers_cannot_repeat_at_exhaustion() {
++        let mut next = u64::MAX - 1;
++        assert_eq!(allocate_connection_id(&mut next).unwrap(), u64::MAX - 1);
++        assert!(allocate_connection_id(&mut next).is_err());
++        assert!(allocate_connection_id(&mut next).is_err());
++    }
++}
+diff --git a/src/server/client_transport.rs b/src/server/client_transport.rs
+index 5eaa8410..ef0d3fbd 100644
+--- a/src/server/client_transport.rs
++++ b/src/server/client_transport.rs
+@@ -407,6 +407,7 @@ pub(crate) enum ServerEvent {
+     /// A client-owned shell completed its dedicated handshake.
+     ClientShellConnected {
+         client_id: u64,
++        local_process: Option<crate::platform::LocalClientProcess>,
+         surface_cols: u16,
+         surface_rows: u16,
+         cell_width_px: u32,
+@@ -677,6 +678,10 @@ pub(crate) fn handle_client_handshake(
+     server_event_tx: &mpsc::Sender<ServerEvent>,
+     should_quit: &Arc<AtomicBool>,
+ ) -> io::Result<()> {
++    let local_process = crate::platform::local_client_process(&stream).unwrap_or_else(|error| {
++        debug!(client_id, %error, "local client identity unavailable");
++        None
++    });
+     if should_quit.load(Ordering::Acquire) {
+         return Ok(());
+     }
+@@ -892,6 +897,7 @@ pub(crate) fn handle_client_handshake(
+     {
+         ServerEvent::ClientShellConnected {
+             client_id,
++            local_process,
+             surface_cols: client_cols,
+             surface_rows: client_rows,
+             cell_width_px,
+@@ -1996,6 +2002,7 @@ mod tests {
+         {
+             ServerEvent::ClientShellConnected {
+                 client_id,
++                local_process: _,
+                 surface_cols,
+                 surface_rows,
+                 cell_width_px,
+diff --git a/src/server/clients.rs b/src/server/clients.rs
+index 65e875b8..1c05d07d 100644
+--- a/src/server/clients.rs
++++ b/src/server/clients.rs
+@@ -131,6 +131,8 @@ impl ClientShellLocation {
+ 
+ /// A connected client tracked by the server.
+ pub(crate) struct ClientConnection {
++    pub(crate) local_process: Option<crate::platform::LocalClientProcess>,
++    pub(crate) selection: crate::server::client_selection::SelectionState,
+     /// Whether this connection owns the Herdr shell or one direct terminal stream.
+     pub(crate) mode: ClientConnectionMode,
+     /// The client's terminal size after clamping.
+@@ -224,6 +226,8 @@ impl ClientConnection {
+         writer: Option<ClientWriter>,
+     ) -> Self {
+         Self {
++            local_process: None,
++            selection: Default::default(),
+             mode,
+             terminal_size,
+             cell_size,
+diff --git a/src/server/headless.rs b/src/server/headless.rs
+index b9c127a2..5aeb6327 100644
+--- a/src/server/headless.rs
++++ b/src/server/headless.rs
+@@ -75,6 +75,7 @@ use crate::server::socket_paths::{
+ use crate::server::terminal_attach::paste_payload_for_runtime;
+ 
+ mod bootstrap;
++mod client_selection;
+ mod client_views;
+ mod endpoint_requests;
+ mod lifecycle;
+@@ -298,8 +299,15 @@ fn spawn_windows_client_accept_thread(
+                 }
+             };
+ 
+-            let client_id = next_client_id;
+-            next_client_id = next_client_id.saturating_add(1);
++            let client_id = match crate::server::client_selection::allocate_connection_id(
++                &mut next_client_id,
++            ) {
++                Ok(id) => id,
++                Err(error) => {
++                    error!(%error, "client connection IDs exhausted");
++                    break;
++                }
++            };
+ 
+             if let Err(err) = stream.set_nonblocking(true) {
+                 warn!(err = %err, "failed to set client stream nonblocking");
+@@ -2176,6 +2184,7 @@ impl HeadlessServer {
+             }
+             ServerEvent::ClientShellConnected {
+                 client_id,
++                local_process,
+                 surface_cols,
+                 surface_rows,
+                 cell_width_px,
+@@ -2286,10 +2295,12 @@ impl HeadlessServer {
+                     }
+                 };
+                 connection.shell_location = Some(location);
++                connection.local_process = local_process;
+                 connection.shell_snapshot = Some(seed_snapshot);
+                 connection.shell_agent_completions = Some(completion_projection);
+                 connection.shell_agent_view = agent_view;
+                 self.clients.insert(client_id, connection);
++                self.refresh_client_selections();
+                 if self.app.state.popup_pane.is_some() && self.popup_owner_tab_id.is_none() {
+                     self.popup_owner_tab_id = self.shell_tab_id_for_client(client_id);
+                 }
+@@ -3237,6 +3248,10 @@ impl HeadlessServer {
+         };
+ 
+         let metadata_expired = self.app.expire_due_metadata(Instant::now());
++        if let Some(response) = self.client_query(&msg.request) {
++            let _ = msg.respond_to.send(response);
++            return false;
++        }
+         if let api::schema::Method::ServerLiveHandoff(params) = &msg.request.method {
+             let handoff_result = self.perform_live_handoff(params.clone());
+             let handoff_succeeded = handoff_result.is_ok();
+diff --git a/src/server/headless/client_selection.rs b/src/server/headless/client_selection.rs
+new file mode 100644
+index 00000000..8949ca4c
+--- /dev/null
++++ b/src/server/headless/client_selection.rs
+@@ -0,0 +1,142 @@
++use super::*;
++use crate::api::schema::{ClientGetParams, ClientInfo, ClientSelection, Method, ResponseResult};
++use crate::server::client_selection::SelectedPane;
++
++fn encode_success(id: String, result: ResponseResult) -> String {
++    serde_json::to_string(&api::schema::SuccessResponse { id, result })
++        .unwrap_or_else(|_| "{}".into())
++}
++
++fn encode_error(id: String, code: &str, message: &str) -> String {
++    serde_json::to_string(&api::schema::ErrorResponse {
++        id,
++        error: api::schema::ErrorBody {
++            code: code.into(),
++            message: message.into(),
++        },
++    })
++    .unwrap_or_else(|_| "{}".into())
++}
++
++impl HeadlessServer {
++    fn selected_pane(app: &app::App, client: &ClientConnection) -> Option<SelectedPane> {
++        if client.local_process.is_none() || !client.is_active_shell_client() {
++            return None;
++        }
++        let location = client.shell_location.as_ref()?;
++        let workspace_id = location.focused_workspace_id.as_deref()?;
++        let workspace_index = app.parse_workspace_id(workspace_id)?;
++        let tab_id = location.focused_tab_id()?;
++        let (tab_workspace, tab_index) = app.parse_tab_id(tab_id)?;
++        if workspace_index != tab_workspace {
++            return None;
++        }
++        let tab = app
++            .state
++            .workspaces
++            .get(workspace_index)?
++            .tabs
++            .get(tab_index)?;
++        let pane = tab.layout.focused();
++        if !tab.panes.contains_key(&pane) {
++            return None;
++        }
++        Some(SelectedPane {
++            workspace_id: app.public_workspace_id(workspace_index),
++            tab_id: app.public_tab_id(workspace_index, tab_index)?,
++            pane_id: app.public_pane_id(workspace_index, pane)?,
++        })
++    }
++
++    pub(super) fn refresh_client_selections(&mut self) {
++        for client in self.clients.values_mut() {
++            client
++                .selection
++                .update(Self::selected_pane(&self.app, client));
++        }
++    }
++
++    fn public_client_id(&self, id: u64) -> String {
++        format!("{}:{id}", self.client_shell_boot_id)
++    }
++
++    pub(super) fn client_selection(&self, id: u64) -> Option<ClientSelection> {
++        self.clients
++            .get(&id)?
++            .selection
++            .selection(&self.public_client_id(id))
++    }
++
++    fn client_info(&self, id: u64, client: &ClientConnection) -> ClientInfo {
++        let process = client.local_process.as_ref();
++        ClientInfo {
++            client_id: self.public_client_id(id),
++            pid: process.map(|p| p.pid),
++            process_start_time: process.map(|p| p.process_start_time.clone()),
++            mode: match client.mode {
++                ClientConnectionMode::ClientShell => "shell",
++                ClientConnectionMode::TerminalPending => "pending",
++                ClientConnectionMode::TerminalAttach { .. } => "terminal_attach",
++                ClientConnectionMode::TerminalObserve { .. } => "terminal_observe",
++            }
++            .into(),
++            selection: self.client_selection(id),
++        }
++    }
++
++    fn get_client(&self, request_id: String, params: &ClientGetParams) -> String {
++        if !params.valid() {
++            return encode_error(
++                request_id,
++                "invalid_params",
++                "use client_id or pid with process_start_time",
++            );
++        }
++        let mut matches = self.clients.iter().filter(|(id, client)| {
++            if let Some(wanted) = &params.client_id {
++                return *wanted == self.public_client_id(**id);
++            }
++            client.local_process.as_ref().is_some_and(|process| {
++                Some(process.pid) == params.pid
++                    && Some(&process.process_start_time) == params.process_start_time.as_ref()
++            })
++        });
++        let Some((&id, client)) = matches.next() else {
++            return encode_error(request_id, "client_not_found", "client is not connected");
++        };
++        if matches.next().is_some() {
++            return encode_error(
++                request_id,
++                "client_ambiguous",
++                "process identifies more than one client connection",
++            );
++        }
++        encode_success(
++            request_id,
++            ResponseResult::ClientInfo {
++                client: self.client_info(id, client),
++            },
++        )
++    }
++
++    pub(super) fn client_query(&self, request: &api::schema::Request) -> Option<String> {
++        match &request.method {
++            Method::ClientGet(params) => Some(self.get_client(request.id.clone(), params)),
++            Method::ClientList(_) => {
++                let mut clients = self
++                    .clients
++                    .iter()
++                    .map(|(&id, client)| (id, self.client_info(id, client)))
++                    .collect::<Vec<_>>();
++                clients.sort_unstable_by_key(|(id, _)| *id);
++                Some(encode_success(
++                    request.id.clone(),
++                    ResponseResult::ClientList {
++                        clients: clients.into_iter().map(|(_, client)| client).collect(),
++                    },
++                ))
++            }
++            _ => None,
++        }
++    }
++}
+diff --git a/src/server/headless/client_views.rs b/src/server/headless/client_views.rs
+index 6d72fb93..f64805a0 100644
+--- a/src/server/headless/client_views.rs
++++ b/src/server/headless/client_views.rs
+@@ -158,6 +158,7 @@ impl HeadlessServer {
+             });
+             location.reconcile(&topology);
+         }
++        self.refresh_client_selections();
+     }
+ 
+     pub(super) fn focus_all_shell_clients_on_default_target(&mut self) {
+@@ -183,6 +184,7 @@ impl HeadlessServer {
+             self.shell_location_focus_transitions(focus_before, &focused_tabs_before);
+         self.app.accept_current_focus_with_api_events();
+         self.send_shell_focus_transitions(&lost, &gained);
++        self.refresh_client_selections();
+     }
+ 
+     pub(super) fn focus_shell_client_on_tab(&mut self, client_id: u64, tab_id: &str) -> bool {
+@@ -814,6 +816,7 @@ impl HeadlessServer {
+         mut msg: api::ApiRequestMessage,
+     ) -> bool {
+         let target_before = self.default_shell_target();
++        let selection_may_change = api::request_changes_ui(&msg.request);
+         let popup_before = self.app.state.popup_pane.is_some();
+         let method_claims_geometry = Self::public_request_may_change_geometry(&msg.request.method);
+         let explicit_public_focus_target = match &msg.request.method {
+@@ -906,6 +909,9 @@ impl HeadlessServer {
+         }
+         let geometry_changed =
+             method_claims_geometry && self.reapply_controlled_shell_tab_geometry(false);
++        if selection_may_change {
++            self.refresh_client_selections();
++        }
+         changed | geometry_changed
+     }
+ 
+@@ -915,6 +921,7 @@ impl HeadlessServer {
+         msg: api::ApiRequestMessage,
+     ) -> bool {
+         let focus_before = self.shell_focus_target(client_id);
++        let selection_may_change = api::request_changes_ui(&msg.request);
+         let focused_tabs_before = self.focused_shell_tabs();
+         let method_claims_geometry = Self::shell_endpoint_claims_geometry(&msg.request.method);
+         let reconcile = Self::shell_locations_may_need_reconcile(&msg.request.method);
+@@ -958,6 +965,9 @@ impl HeadlessServer {
+                 self.claim_shell_tab_geometry(client_id, false)
+                     || self.resize_shell_tab_if_controller(client_id, false)
+             };
++        if selection_may_change || navigation_changed {
++            self.refresh_client_selections();
++        }
+         changed | navigation_changed | geometry_changed
+     }
+ }
+diff --git a/src/server/headless/surface_interest.rs b/src/server/headless/surface_interest.rs
+index 44a68b04..47235300 100644
+--- a/src/server/headless/surface_interest.rs
++++ b/src/server/headless/surface_interest.rs
+@@ -48,6 +48,7 @@ impl HeadlessServer {
+             }
+             (changed, client.shell_projection_revision)
+         };
++        self.refresh_client_selections();
+         let held_inputs = (!active && changed).then(|| {
+             self.clients
+                 .get_mut(&client_id)
+diff --git a/src/server/headless/tests/client_selection.rs b/src/server/headless/tests/client_selection.rs
+new file mode 100644
+index 00000000..2d9350e4
+--- /dev/null
++++ b/src/server/headless/tests/client_selection.rs
+@@ -0,0 +1,239 @@
++use super::*;
++
++#[tokio::test]
++async fn client_selection_deferred_focus_after_reconciliation_advances_every_client() {
++    let mut server = selection_server();
++    local_shell(&mut server, 1, 0);
++    local_shell(&mut server, 2, 0);
++    let before = [
++        server.client_selection(1).unwrap(),
++        server.client_selection(2).unwrap(),
++    ];
++    // Deferred worktree completion reconciles topology before projecting the
++    // successful API focus to attached clients, without a public API wrapper.
++    server.app.state.workspaces[0].switch_tab(1);
++    server.reconcile_client_shell_locations();
++    server.focus_all_shell_clients_on_default_target();
++    for (id, before) in [1, 2].into_iter().zip(before) {
++        let after = server.client_selection(id).unwrap();
++        assert_ne!(before.pane_id, after.pane_id);
++        assert_ne!(before.revision, after.revision);
++    }
++    server.app.state.assert_invariants_for_test();
++}
++
++#[tokio::test]
++async fn client_selection_ambiguity_and_unsupported_modes_never_choose_a_fallback() {
++    let mut server = selection_server();
++    local_shell(&mut server, 1, 0);
++    local_shell(&mut server, 2, 1);
++    server.clients.get_mut(&2).unwrap().local_process = server.clients[&1].local_process.clone();
++    assert_eq!(
++        lookup(
++            &mut server,
++            "client.get",
++            serde_json::json!({"pid":101,"process_start_time":"12345"})
++        )["error"]["code"],
++        "client_ambiguous"
++    );
++    server.clients.get_mut(&1).unwrap().mode = ClientConnectionMode::TerminalPending;
++    server.clients.get_mut(&2).unwrap().local_process = None;
++    server.refresh_client_selections();
++    assert!(server.client_selection(1).is_none());
++    assert!(server.client_selection(2).is_none());
++}
++
++#[tokio::test]
++async fn client_selection_public_focus_events_advance_revision_before_the_next_query() {
++    let mut server = selection_server();
++    local_shell(&mut server, 1, 0);
++    let old = server.client_selection(1).unwrap();
++    let tab = &server.app.state.workspaces[0].tabs[0];
++    let alternate = tab
++        .layout
++        .pane_ids()
++        .into_iter()
++        .find(|pane| *pane != tab.layout.focused())
++        .unwrap();
++    let pane = server.app.public_pane_id(0, alternate).unwrap();
++    let response = lookup(
++        &mut server,
++        "pane.focus",
++        serde_json::json!({"pane_id":pane}),
++    );
++    assert!(response.get("error").is_none(), "{response}");
++    assert_eq!(server.client_selection(1).unwrap().pane_id, pane);
++    assert_ne!(server.client_selection(1).unwrap().revision, old.revision);
++    server.app.state.assert_invariants_for_test();
++}
++
++pub(super) fn lookup(
++    server: &mut HeadlessServer,
++    method: &str,
++    params: serde_json::Value,
++) -> serde_json::Value {
++    let request = serde_json::from_value(serde_json::json!({
++        "id": "selection-test", "method": method, "params": params,
++    }));
++    assert!(
++        request.is_ok(),
++        "client selection method must be public: {request:?}"
++    );
++    let (respond_to, receiver) = std::sync::mpsc::channel();
++    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
++        request: request.unwrap(),
++        respond_to,
++        response_write_complete: None,
++    });
++    serde_json::from_str(&receiver.recv_timeout(Duration::from_secs(1)).unwrap()).unwrap()
++}
++
++pub(super) fn local_shell(server: &mut HeadlessServer, id: u64, tab_index: usize) {
++    let mut connection = ClientConnection::new_with_mode(
++        ClientConnectionMode::ClientShell,
++        (80, 24),
++        Default::default(),
++        id,
++        protocol::RenderEncoding::SemanticFrame,
++        None,
++    );
++    connection.local_process = Some(crate::platform::LocalClientProcess {
++        pid: 100 + u32::try_from(id).unwrap(),
++        process_start_time: "12345".into(),
++    });
++    let workspace_id = server.app.public_workspace_id(0);
++    let tab_id = server.app.public_tab_id(0, tab_index).unwrap();
++    connection.shell_location = Some(crate::server::clients::ClientShellLocation {
++        focused_workspace_id: Some(workspace_id.clone()),
++        active_tab_ids: HashMap::from([(workspace_id, tab_id)]),
++    });
++    server.clients.insert(id, connection);
++    server.refresh_client_selections();
++}
++
++pub(super) fn selection_server() -> HeadlessServer {
++    let mut server = test_headless_server();
++    server.app.state = crate::app::state::AppState::test_with_adversarial_identity_state();
++    let workspace = &mut server.app.state.workspaces[0];
++    let populated = workspace
++        .tabs
++        .iter()
++        .position(|tab| tab.panes.len() > 1)
++        .unwrap();
++    workspace.tabs.swap(0, populated);
++    server.client_shell_boot_id =
++        format!("test-{}", crate::workspace::Workspace::test_new("boot").id);
++    server.app.state.assert_invariants_for_test();
++    server
++}
++
++#[tokio::test]
++async fn client_selection_api_has_no_global_fallback_and_validates_selectors() {
++    let mut server = selection_server();
++    local_shell(&mut server, 1, 0);
++    let response = lookup(
++        &mut server,
++        "client.get",
++        serde_json::json!({"pid":101,"process_start_time":"12345"}),
++    );
++    assert_eq!(response["result"]["type"], "client_info");
++    assert!(response["result"]["client"]["selection"]["pane_id"].is_string());
++    let id = response["result"]["client"]["client_id"].clone();
++    server.clients.get_mut(&1).unwrap().shell_location = None;
++    server.refresh_client_selections();
++    let missing = lookup(
++        &mut server,
++        "client.get",
++        serde_json::json!({"client_id":id}),
++    );
++    assert!(missing["result"]["client"]["selection"].is_null());
++    for params in [
++        serde_json::json!({}),
++        serde_json::json!({"pid":101}),
++        serde_json::json!({"pid":0,"process_start_time":"12345"}),
++        serde_json::json!({"client_id":id,"pid":101,"process_start_time":"12345"}),
++    ] {
++        assert_eq!(
++            lookup(&mut server, "client.get", params)["error"]["code"],
++            "invalid_params"
++        );
++    }
++    assert_eq!(
++        lookup(
++            &mut server,
++            "client.get",
++            serde_json::json!({"pid":101,"process_start_time":"99999"})
++        )["error"]["code"],
++        "client_not_found"
++    );
++}
++
++#[tokio::test]
++async fn client_selection_revisions_track_tabs_shared_focus_and_aba_without_render() {
++    let mut server = selection_server();
++    assert!(server.app.state.workspaces[0].tabs.len() > 1);
++    local_shell(&mut server, 1, 0);
++    local_shell(&mut server, 2, 1);
++    local_shell(&mut server, 3, 0);
++    let first = server.client_selection(1).unwrap();
++    assert_ne!(first.pane_id, server.client_selection(2).unwrap().pane_id);
++    assert_eq!(first.pane_id, server.client_selection(3).unwrap().pane_id);
++    let other_revision = server.client_selection(2).unwrap().revision;
++    let original = server.app.state.workspaces[0].tabs[0].layout.focused();
++    let alternate = server.app.state.workspaces[0].tabs[0]
++        .layout
++        .pane_ids()
++        .into_iter()
++        .find(|pane| *pane != original)
++        .unwrap();
++    server.app.state.workspaces[0].tabs[0]
++        .layout
++        .focus_pane(alternate);
++    server.refresh_client_selections();
++    assert_ne!(first.revision, server.client_selection(1).unwrap().revision);
++    assert_eq!(
++        server.client_selection(1).unwrap().pane_id,
++        server.client_selection(3).unwrap().pane_id
++    );
++    server.app.state.workspaces[0].tabs[0]
++        .layout
++        .focus_pane(original);
++    server.refresh_client_selections();
++    assert_eq!(first.pane_id, server.client_selection(1).unwrap().pane_id);
++    assert_ne!(first.revision, server.client_selection(1).unwrap().revision);
++    assert_eq!(other_revision, server.client_selection(2).unwrap().revision);
++    let before_read = server.client_selection(1).unwrap();
++    lookup(&mut server, "client.list", serde_json::json!({}));
++    assert_eq!(before_read, server.client_selection(1).unwrap());
++    server.app.state.assert_invariants_for_test();
++}
++
++#[tokio::test]
++async fn client_selection_disconnect_restart_and_inactive_surface_invalidate_proof() {
++    let mut server = selection_server();
++    local_shell(&mut server, 1, 0);
++    let old = server.client_selection(1).unwrap();
++    let info = lookup(&mut server, "client.list", serde_json::json!({}));
++    let id = info["result"]["clients"][0]["client_id"].clone();
++    server.set_client_shell_surface_active(1, false).unwrap();
++    assert!(server.client_selection(1).is_none());
++    server.set_client_shell_surface_active(1, true).unwrap();
++    assert_ne!(old.revision, server.client_selection(1).unwrap().revision);
++    server.remove_client(1);
++    assert_eq!(
++        lookup(
++            &mut server,
++            "client.get",
++            serde_json::json!({"client_id":id})
++        )["error"]["code"],
++        "client_not_found"
++    );
++    local_shell(&mut server, 2, 0);
++    assert_ne!(old.revision, server.client_selection(2).unwrap().revision);
++    let mut restarted = selection_server();
++    local_shell(&mut restarted, 1, 0);
++    assert_ne!(
++        old.revision,
++        restarted.client_selection(1).unwrap().revision
++    );
++}
+diff --git a/src/server/headless/tests/mod.rs b/src/server/headless/tests/mod.rs
+index 925c72b4..2eb8a80b 100644
+--- a/src/server/headless/tests/mod.rs
++++ b/src/server/headless/tests/mod.rs
+@@ -1,5 +1,7 @@
+ use super::*;
+ 
++mod client_selection;
++
+ mod event_fairness;
+ mod native_graphics;
+ #[path = "pane_move.rs"]
+@@ -894,6 +896,7 @@ async fn client_shell_attach_seeds_workspace() {
+ 
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -927,6 +930,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
+     server.app.state.active = Some(0);
+     let (writer, control_rx, _render_rx) = test_client_writer();
+     server.handle_server_event(ServerEvent::ClientShellConnected {
++        local_process: None,
+         client_id: 78,
+         surface_cols: 80,
+         surface_rows: 24,
+@@ -986,6 +990,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
+     let client_id = 41;
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1204,6 +1209,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
+     let (writer, control_rx, _render_rx) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1307,6 +1313,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
+     let (writer, control_rx, render_rx) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -1475,6 +1482,7 @@ fn connect_test_shell(
+     let (writer, control, render) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -2080,6 +2088,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
+     let (local_writer, local_control, _local_render) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -2105,6 +2114,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
+     let (endpoint_writer, endpoint_control, _endpoint_render) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -3025,6 +3035,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
+     let (writer, control_rx, render_rx) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -3272,6 +3283,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
+     let (writer, control_rx, render_rx) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -6724,6 +6736,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
+     let (writer, control_rx, _render_rx) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+diff --git a/src/server/headless/tests/surface_interest.rs b/src/server/headless/tests/surface_interest.rs
+index a7da046e..90fad211 100644
+--- a/src/server/headless/tests/surface_interest.rs
++++ b/src/server/headless/tests/surface_interest.rs
+@@ -64,6 +64,7 @@ async fn metadata_only_shell_is_isolated_until_surface_activation() {
+ 
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -280,6 +281,7 @@ async fn background_surface_activation_preserves_focused_viewer_geometry() {
+     let (writer, background_control, _) = test_client_writer();
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -394,6 +396,7 @@ async fn presentation_sync_epoch_replays_modes_and_title() {
+     let client_id = 63;
+     assert!(
+         server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -511,6 +514,7 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
+     let source_client_id = 78;
+     assert!(
+         source_server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+@@ -535,6 +539,7 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
+     let target_client_id = 79;
+     assert!(
+         target_server.handle_server_event(ServerEvent::ClientShellConnected {
++            local_process: None,
+             surface_reuse: false,
+             surface_delta: false,
+             surface_scroll: false,
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index 481bdad4..3339605e 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -4,6 +4,7 @@ pub mod autodetect;
+ pub(crate) mod client_accept;
+ pub(crate) mod client_commands;
+ mod client_endpoint_control;
++pub(crate) mod client_selection;
+ pub(crate) mod client_shell;
+ pub(crate) mod client_shell_graphics;
+ pub(crate) mod client_transport;
+diff --git a/src/update.rs b/src/update.rs
+index 854bacdc..c9586942 100644
+--- a/src/update.rs
++++ b/src/update.rs
+@@ -3047,6 +3047,7 @@ mod tests {
+             version: Some("0.5.5".to_string()),
+             protocol: Some(2),
+             capabilities: Some(crate::api::schema::ServerCapabilities {
++                client_selection: false,
+                 live_handoff: true,
+                 detached_server_daemon: true,
+                 endpoint_protocol_generation: Some(
+@@ -3063,6 +3064,7 @@ mod tests {
+         };
+         let incompatible_generation = crate::api::RuntimeStatus {
+             capabilities: Some(crate::api::schema::ServerCapabilities {
++                client_selection: false,
+                 endpoint_protocol_generation: Some(
+                     crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION + 1,
+                 ),
+@@ -3122,6 +3124,7 @@ mod tests {
+                 version: Some("0.6.2".to_string()),
+                 protocol: Some(76),
+                 capabilities: Some(crate::api::schema::ServerCapabilities {
++                    client_selection: false,
+                     live_handoff: true,
+                     detached_server_daemon: true,
+                     endpoint_protocol_generation: Some(
+@@ -3381,6 +3384,7 @@ mod tests {
+                 version: Some("9.8.6".to_string()),
+                 protocol: Some(76),
+                 capabilities: Some(crate::api::schema::ServerCapabilities {
++                    client_selection: false,
+                     live_handoff: true,
+                     detached_server_daemon: true,
+                     endpoint_protocol_generation: Some(
+diff --git a/tests/cli/clients.rs b/tests/cli/clients.rs
+new file mode 100644
+index 00000000..83a483b5
+--- /dev/null
++++ b/tests/cli/clients.rs
+@@ -0,0 +1,55 @@
++use super::harness::*;
++
++#[test]
++fn client_lookup_cli_uses_selected_named_session_and_reports_missing_identity() {
++    let base = unique_test_dir();
++    let config = base.join("config");
++    let runtime = base.join("runtime");
++    let server = spawn_named_server(&config, &runtime, "client-proof");
++    wait_for_socket(
++        &named_session_socket(&config, "client-proof"),
++        Duration::from_secs(5),
++    );
++    let list = run_named_cli_json(
++        &config,
++        &runtime,
++        &["--session", "client-proof", "client", "list"],
++    );
++    assert_eq!(list["result"]["type"], "client_list");
++    assert_eq!(list["result"]["clients"], serde_json::json!([]));
++    for args in [
++        vec!["--client", "missing"],
++        vec!["--pid", "123", "--start-time", "999"],
++    ] {
++        let mut command = vec!["--session", "client-proof", "client", "info"];
++        command.extend(args);
++        let output = run_named_cli(&config, &runtime, &command);
++        assert_eq!(output.status.code(), Some(1));
++        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
++        assert_eq!(error["error"]["code"], "client_not_found");
++    }
++    drop(server);
++    cleanup_test_base(&base);
++}
++
++#[test]
++fn client_lookup_cli_rejects_incomplete_ambiguous_and_repeated_selectors() {
++    for args in [
++        vec![],
++        vec!["--pid", "1"],
++        vec!["--start-time", "1"],
++        vec!["--pid", "0", "--start-time", "1"],
++        vec!["--client", "a", "--pid", "1", "--start-time", "1"],
++        vec!["--client", "a", "--client", "b"],
++    ] {
++        let mut command = vec!["client", "info"];
++        command.extend(args);
++        let output = run_cli(Path::new("/tmp/herdr-no-such-client-api.sock"), &command);
++        assert_eq!(
++            output.status.code(),
++            Some(2),
++            "{command:?}: {}",
++            String::from_utf8_lossy(&output.stderr)
++        );
++    }
++}
+diff --git a/tests/cli/mod.rs b/tests/cli/mod.rs
+index 0fdff6f1..31c4145f 100644
+--- a/tests/cli/mod.rs
++++ b/tests/cli/mod.rs
+@@ -2,6 +2,7 @@ mod agent_options;
+ mod agent_transport;
+ mod agent_wait;
+ mod agents;
++mod clients;
+ mod harness;
+ mod hooks;
+ mod panes;
+diff --git a/tests/client_mode.rs b/tests/client_mode.rs
+index 8843edcf..ec1fabfb 100644
+--- a/tests/client_mode.rs
++++ b/tests/client_mode.rs
+@@ -36,6 +36,40 @@ fn unique_test_dir() -> PathBuf {
+     ))
+ }
+ 
++#[cfg(target_os = "linux")]
++#[test]
++fn client_selection_lookup_identifies_real_frontend_and_rejects_reused_pid_start() {
++    let _guard = test_lock();
++    let base = unique_test_dir();
++    let config = base.join("config");
++    let runtime = base.join("runtime");
++    let api = runtime.join("herdr.sock");
++    let client_socket = runtime.join("herdr-client.sock");
++    let (server, client, _output) = attach_thin_client(&config, &runtime, &api, &client_socket);
++    let pid = client.child.process_id().unwrap();
++    let list = send_json_request(&api, r#"{"id":"list","method":"client.list","params":{}}"#);
++    let frontend = list["result"]["clients"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|entry| entry["pid"] == pid)
++        .unwrap_or_else(|| panic!("frontend PID {pid} missing: {list}"));
++    assert!(frontend["selection"]["pane_id"].is_string(), "{frontend}");
++    let request = serde_json::json!({"id":"get","method":"client.get","params":{"pid":pid,"process_start_time":frontend["process_start_time"]}});
++    assert_eq!(
++        send_json_request(&api, &request.to_string())["result"]["client"],
++        *frontend
++    );
++    let reused = serde_json::json!({"id":"get","method":"client.get","params":{"pid":pid,"process_start_time":"0"}});
++    assert_eq!(
++        send_json_request(&api, &reused.to_string())["error"]["code"],
++        "client_not_found"
++    );
++    drop(client);
++    drop(server);
++    cleanup_test_base(&base);
++}
++
+ struct SpawnedHerdr {
+     _master: Option<Box<dyn MasterPty + Send>>,
+     child: Box<dyn Child + Send + Sync>,
+-- 
+2.56.1
+

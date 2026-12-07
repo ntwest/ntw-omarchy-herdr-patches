@@ -1,0 +1,142 @@
+From 5965965e9061330d60f982b6136c95e1859e342c Mon Sep 17 00:00:00 2001
+From: ntwest <7564298+ntwest@users.noreply.github.com>
+Date: Mon, 19 Oct 2026 17:42:20 -0400
+Subject: [PATCH] fix: support home and page keys in keybindings
+
+---
+ src/config/keybinds.rs | 79 ++++++++++++++++++++++++++++++++++++++++++
+ src/input/parse.rs     | 14 ++++++++
+ 2 files changed, 93 insertions(+)
+
+diff --git a/src/config/keybinds.rs b/src/config/keybinds.rs
+index 143d8d2d..721260d6 100644
+--- a/src/config/keybinds.rs
++++ b/src/config/keybinds.rs
+@@ -1207,6 +1207,10 @@ pub fn format_key_combo(binding: KeyCombo) -> String {
+         KeyCode::Right => "right".to_string(),
+         KeyCode::Up => "up".to_string(),
+         KeyCode::Down => "down".to_string(),
++        KeyCode::Home => "home".to_string(),
++        KeyCode::End => "end".to_string(),
++        KeyCode::PageUp => "pageup".to_string(),
++        KeyCode::PageDown => "pagedown".to_string(),
+         KeyCode::F(n) => format!("f{n}"),
+         _ => format!("{:?}", code).to_lowercase(),
+     };
+@@ -1326,6 +1330,10 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
+         "right" => KeyCode::Right,
+         "up" => KeyCode::Up,
+         "down" => KeyCode::Down,
++        "home" => KeyCode::Home,
++        "end" => KeyCode::End,
++        "pageup" | "pgup" | "page_up" | "page-up" => KeyCode::PageUp,
++        "pagedown" | "pgdn" | "page_down" | "page-down" => KeyCode::PageDown,
+         "minus" => KeyCode::Char('-'),
+         "comma" => KeyCode::Char(','),
+         "period" => KeyCode::Char('.'),
+@@ -1647,6 +1655,77 @@ prefix = "ö"
+         );
+     }
+ 
++    #[test]
++    fn navigation_key_labels_accept_case_insensitive_aliases() {
++        for (label, expected) in [
++            ("home", KeyCode::Home),
++            ("HOME", KeyCode::Home),
++            ("end", KeyCode::End),
++            ("END", KeyCode::End),
++            ("pageup", KeyCode::PageUp),
++            ("PageUp", KeyCode::PageUp),
++            ("pgup", KeyCode::PageUp),
++            ("page_up", KeyCode::PageUp),
++            ("page-up", KeyCode::PageUp),
++            ("pagedown", KeyCode::PageDown),
++            ("PageDown", KeyCode::PageDown),
++            ("pgdn", KeyCode::PageDown),
++            ("page_down", KeyCode::PageDown),
++            ("page-down", KeyCode::PageDown),
++        ] {
++            assert_eq!(
++                parse_key_combo(label),
++                Some((expected, KeyModifiers::empty())),
++                "{label}"
++            );
++        }
++    }
++
++    #[test]
++    fn navigation_key_labels_round_trip_with_modifiers() {
++        for (input, expected, label) in [
++            ("ctrl+alt+pageup", KeyCode::PageUp, "ctrl+alt+pageup"),
++            ("ctrl+alt+pagedown", KeyCode::PageDown, "ctrl+alt+pagedown"),
++            ("ctrl+alt+home", KeyCode::Home, "ctrl+alt+home"),
++            ("ctrl+alt+end", KeyCode::End, "ctrl+alt+end"),
++        ] {
++            let combo = parse_key_combo(input).expect("navigation key combo");
++            assert_eq!(combo, (expected, KeyModifiers::CONTROL | KeyModifiers::ALT));
++            assert_eq!(format_key_combo(combo), label);
++            assert_eq!(parse_key_combo(&format_key_combo(combo)), Some(combo));
++        }
++    }
++
++    #[test]
++    fn configured_modified_navigation_keys_are_direct_bindings() {
++        let config: Config = toml::from_str(
++            r#"
++[keys]
++previous_tab = "ctrl+alt+pageup"
++next_tab = "ctrl+alt+pagedown"
++previous_agent = "ctrl+alt+home"
++next_agent = "ctrl+alt+end"
++"#,
++        )
++        .expect("navigation key configuration");
++        let keybinds = config.keybinds();
++
++        for (bindings, code) in [
++            (&keybinds.previous_tab, KeyCode::PageUp),
++            (&keybinds.next_tab, KeyCode::PageDown),
++            (&keybinds.previous_agent, KeyCode::Home),
++            (&keybinds.next_agent, KeyCode::End),
++        ] {
++            assert_eq!(
++                binding_triggers(bindings),
++                vec![BindingTrigger::Direct((
++                    code,
++                    KeyModifiers::CONTROL | KeyModifiers::ALT
++                ))]
++            );
++        }
++    }
++
+     #[test]
+     fn prefix_binding_is_not_direct_binding() {
+         let config: Config = toml::from_str(
+diff --git a/src/input/parse.rs b/src/input/parse.rs
+index 9e124398..14a37a25 100644
+--- a/src/input/parse.rs
++++ b/src/input/parse.rs
+@@ -1124,6 +1124,20 @@ mod tests {
+         assert_eq!(key.modifiers, KeyModifiers::ALT);
+     }
+ 
++    #[test]
++    fn parse_xterm_ctrl_alt_navigation_sequences() {
++        for (sequence, code) in [
++            ("\x1b[5;7~", KeyCode::PageUp),
++            ("\x1b[6;7~", KeyCode::PageDown),
++            ("\x1b[1;7H", KeyCode::Home),
++            ("\x1b[1;7F", KeyCode::End),
++        ] {
++            let key = parse_terminal_key_sequence(sequence).expect("modified navigation key");
++            assert_eq!(key.code, code, "{sequence:?}");
++            assert_eq!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::ALT);
++        }
++    }
++
+     #[test]
+     fn parse_xterm_special_sequences_with_associated_text() {
+         for (sequence, expected_code) in [
+-- 
+2.56.1
+

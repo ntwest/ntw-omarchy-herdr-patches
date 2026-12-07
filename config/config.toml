@@ -1,0 +1,67 @@
+# Keyboard-first Herdr keybindings for Omarchy
+# Pair with ~/.config/hypr/shared-keyboard.lua (moving desktop chords onto SUPER)
+# so Ctrl+Alt (direct) and Ctrl+Space (prefix) belong cleanly to Herdr.
+
+[keys]
+prefix = "ctrl+space"
+
+reload_config = "prefix+q"
+help = "prefix+?"
+detach = "prefix+d"
+copy_mode = "prefix+["
+
+# Panes
+split_horizontal = ["prefix+h", "ctrl+alt+shift+enter"]
+split_vertical = ["prefix+v", "ctrl+alt+enter"]
+close_pane = ["prefix+x", "ctrl+alt+x"]
+zoom = ["prefix+z", "ctrl+alt+z"]
+last_pane = ["prefix+;", "ctrl+alt+;"]
+
+focus_pane_left = "ctrl+alt+left"
+focus_pane_down = "ctrl+alt+down"
+focus_pane_up = "ctrl+alt+up"
+focus_pane_right = "ctrl+alt+right"
+
+swap_pane_left = "ctrl+alt+shift+left"
+swap_pane_down = "ctrl+alt+shift+down"
+swap_pane_up = "ctrl+alt+shift+up"
+swap_pane_right = "ctrl+alt+shift+right"
+
+resize_mode = ["prefix+ctrl+left", "prefix+ctrl+down", "prefix+ctrl+up", "prefix+ctrl+right"]
+rename_pane = "prefix+shift+o"
+
+# Tabs
+new_tab = ["prefix+c", "ctrl+alt+t"]
+rename_tab = ["prefix+r", "ctrl+alt+r"]
+close_tab = ["prefix+k", "ctrl+alt+w"]
+switch_tab = ["prefix+1..9", "ctrl+alt+1..9"]
+previous_tab = ["prefix+p", "ctrl+alt+shift+tab"]
+next_tab = ["prefix+n", "ctrl+alt+tab"]
+move_tab_previous = "ctrl+alt+["
+move_tab_next = "ctrl+alt+]"
+
+# Workspaces (1-step + patched 10-step jump & reorder)
+new_workspace = ["prefix+shift+c", "ctrl+alt+shift+t", "ctrl+alt+n"]
+rename_workspace = ["prefix+shift+r", "ctrl+alt+shift+r"]
+close_workspace = ["prefix+shift+k", "ctrl+alt+shift+w"]
+previous_workspace = ["prefix+shift+p", "ctrl+alt+pageup"]
+next_workspace = ["prefix+shift+n", "ctrl+alt+pagedown"]
+previous_workspace_10 = "ctrl+alt+home"
+next_workspace_10 = "ctrl+alt+end"
+move_workspace_up_10 = "ctrl+alt+shift+home"
+move_workspace_down_10 = "ctrl+alt+shift+end"
+
+[[keys.command]]
+key = "ctrl+alt+0"
+type = "shell"
+command = "~/.local/bin/herdr-last-tab"
+
+[[keys.command]]
+key = "ctrl+alt+shift+pageup"
+type = "shell"
+command = "~/.local/bin/herdr-workspace-shift up"
+
+[[keys.command]]
+key = "ctrl+alt+shift+pagedown"
+type = "shell"
+command = "~/.local/bin/herdr-workspace-shift down"

@@ -1,0 +1,104 @@
+From a1f9cc8fc5b4f98d9c2aa57139f9ff5d31cf2969 Mon Sep 17 00:00:00 2001
+From: ntwest <7564298+ntwest@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 18:14:13 -0500
+Subject: [PATCH] fix: keep a moved focused workspace visible in the sidebar
+
+The sidebar scrolled to the focused workspace only when focus changed.
+workspace.move keeps the same workspace focused and changes its position,
+so a move past the visible rows left it off screen. Also reveal it when
+its position changes.
+---
+ src/client/shell/state.rs                | 17 ++++++---
+ src/client/shell/tests/chrome_context.rs | 48 ++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/src/client/shell/state.rs b/src/client/shell/state.rs
+index b05725da..aa49452c 100644
+--- a/src/client/shell/state.rs
++++ b/src/client/shell/state.rs
+@@ -1499,12 +1499,17 @@ impl ClientShellState {
+                     })
+                 || render::tab_bar_status_width(current) != render::tab_bar_status_width(&snapshot)
+         });
+-        if self
+-            .snapshot
+-            .as_deref()
+-            .and_then(|current| current.focused_workspace_id.as_deref())
+-            != snapshot.focused_workspace_id.as_deref()
+-        {
++        // Reveal on a focus change and when a move shifts the focused workspace's position.
++        let focused_position = |snapshot: &ClientShellSnapshot| {
++            snapshot
++                .workspaces
++                .iter()
++                .position(|workspace| workspace.focused)
++        };
++        if self.snapshot.as_deref().is_none_or(|current| {
++            current.focused_workspace_id != snapshot.focused_workspace_id
++                || focused_position(current) != focused_position(&snapshot)
++        }) {
+             self.reveal_focused_workspace = true;
+         }
+         if tab_layout_changed
+diff --git a/src/client/shell/tests/chrome_context.rs b/src/client/shell/tests/chrome_context.rs
+index 0b01dbbe..7d3a9b65 100644
+--- a/src/client/shell/tests/chrome_context.rs
++++ b/src/client/shell/tests/chrome_context.rs
+@@ -191,6 +191,54 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
+         .any(|hit| hit.workspace_id == "ws_12"));
+ }
+ 
++#[test]
++fn moving_focused_workspace_out_of_view_reveals_it() {
++    let mut initial = snapshot();
++    let template = initial.workspaces[0].clone();
++    initial.workspaces = (1..=12)
++        .map(|number| ClientShellWorkspace {
++            workspace_id: format!("ws_{number}"),
++            number,
++            label: format!("space-{number}"),
++            branch: None,
++            focused: number == 1,
++            ..template.clone()
++        })
++        .collect();
++    initial.focused_workspace_id = Some("ws_1".into());
++
++    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
++    state.set_snapshot(Box::new(initial));
++    state.set_pane_surface(surface());
++    state.compose(106, 20).expect("full sidebar");
++    assert!(state.hits.workspace_max_scroll > 0);
++    assert!(state
++        .hits
++        .workspaces
++        .iter()
++        .any(|hit| hit.workspace_id == "ws_1"));
++
++    // The same workspace stays focused; only its position changes, as after workspace.move.
++    let mut update = state.snapshot.as_deref().expect("snapshot").clone();
++    update.revision = 2;
++    let moved = update.workspaces.remove(0);
++    update.workspaces.push(moved);
++    for (index, workspace) in update.workspaces.iter_mut().enumerate() {
++        workspace.number = index + 1;
++    }
++    let mut updated_surface = surface();
++    updated_surface.projection_revision = 2;
++    state.set_snapshot(Box::new(update));
++    state.set_pane_surface(updated_surface);
++    state.compose(106, 20).expect("sidebar after move");
++
++    assert!(state
++        .hits
++        .workspaces
++        .iter()
++        .any(|hit| hit.workspace_id == "ws_1"));
++}
++
+ #[test]
+ fn client_owned_sidebar_dividers_resize_live() {
+     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+-- 
+2.56.1
+

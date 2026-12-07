@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Move the UI-focused workspace without changing focus or wrapping at the ends.
+set -euo pipefail
+
+case "${1:-}" in
+  up) delta=-1 ;;
+  down) delta=1 ;;
+  *) echo 'Usage: herdr-workspace-shift up|down' >&2; exit 2 ;;
+esac
+
+socket_path=${HERDR_SOCKET_PATH:?Run this command inside herdr}
+[[ -S "$socket_path" ]] || { echo 'Herdr socket is unavailable' >&2; exit 1; }
+# Serialize repeated keypresses so each move reads the latest order.
+exec 9>"${socket_path}.workspace-shift.lock"
+flock -w 5 9
+
+workspaces=$(herdr workspace list)
+params=$(jq -c --argjson delta "$delta" --arg active "${HERDR_ACTIVE_WORKSPACE_ID:-}" '
+  .result.workspaces as $rows
+  | [$rows | to_entries[]
+      | select(if $active == "" then .value.focused
+               else .value.workspace_id == $active end)]
+  | if length != 1 then error("Expected one focused workspace") else .[0] end
+  | (.key + $delta) as $target
+  | if $target < 0 or $target >= ($rows | length) then null
+    else {workspace_id: .value.workspace_id,
+          insert_index: ($target + (if $delta > 0 then 1 else 0 end))} end
+' <<< "$workspaces")
+[[ "$params" != null ]] || exit 0
+
+request=$(jq -cn --argjson params "$params" \
+  '{id: "workspace-shift", method: "workspace.move", params: $params}')
+response=$(printf '%s\n' "$request" | socat -t 0.2 -T 5 - "UNIX-CONNECT:$socket_path")
+jq -e '
+  if .error then error(.error.message)
+  else .id == "workspace-shift" and has("result") end
+' <<< "$response" >/dev/null
