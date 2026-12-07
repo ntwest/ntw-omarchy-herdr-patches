@@ -1,8 +1,11 @@
-# Keyboard-first Herdr keybindings for Omarchy
-# Pair with ~/.config/hypr/shared-keyboard.lua (moving desktop chords onto SUPER)
+# Keyboard-first Herdr keybindings for Omarchy (target: Herdr v0.9.5)
+# Pair with ~/.config/hypr/cheatsheet-keyboard.lua (moving desktop chords onto SUPER)
 # so Ctrl+Alt (direct) and Ctrl+Space (prefix) belong cleanly to Herdr.
 
 [keys]
+# ==============================================================================
+# (a) Works on stock Herdr v0.9.5
+# ==============================================================================
 prefix = "ctrl+space"
 
 reload_config = "prefix+q"
@@ -22,6 +25,12 @@ focus_pane_down = "ctrl+alt+down"
 focus_pane_up = "ctrl+alt+up"
 focus_pane_right = "ctrl+alt+right"
 
+# Unbind stock resize_pane_* defaults (ctrl+alt+shift+arrows) so swap_pane_* can use them
+resize_pane_left = ""
+resize_pane_down = ""
+resize_pane_up = ""
+resize_pane_right = ""
+
 swap_pane_left = "ctrl+alt+shift+left"
 swap_pane_down = "ctrl+alt+shift+down"
 swap_pane_up = "ctrl+alt+shift+up"
@@ -40,10 +49,16 @@ next_tab = ["prefix+n", "ctrl+alt+tab"]
 move_tab_previous = "ctrl+alt+["
 move_tab_next = "ctrl+alt+]"
 
-# Workspaces (1-step + patched 10-step jump & reorder)
+# Workspaces (stock v0.9.5 bindings)
 new_workspace = ["prefix+shift+c", "ctrl+alt+shift+t", "ctrl+alt+n"]
 rename_workspace = ["prefix+shift+r", "ctrl+alt+shift+r"]
 close_workspace = ["prefix+shift+k", "ctrl+alt+shift+w"]
+
+# ==============================================================================
+# (b) Requires patches 0001-0003 on Herdr v0.9.5 (home/end/pageup/pagedown + *_10)
+# On stock Herdr v0.9.5, replace previous_workspace/next_workspace with
+# "prefix+shift+p" / "prefix+shift+n" and omit the four *_10 lines below.
+# ==============================================================================
 previous_workspace = ["prefix+shift+p", "ctrl+alt+pageup"]
 next_workspace = ["prefix+shift+n", "ctrl+alt+pagedown"]
 previous_workspace_10 = "ctrl+alt+home"
@@ -51,6 +66,11 @@ next_workspace_10 = "ctrl+alt+end"
 move_workspace_up_10 = "ctrl+alt+shift+home"
 move_workspace_down_10 = "ctrl+alt+shift+end"
 
+# ==============================================================================
+# (c) Optional [[keys.command]] helpers (bin/herdr-last-tab, bin/herdr-workspace-shift)
+# Install helpers to ~/.local/bin first. Note: pageup/pagedown chords require
+# patch 0001 on Herdr v0.9.5 (rebind to another chord on stock Herdr).
+# ==============================================================================
 [[keys.command]]
 key = "ctrl+alt+0"
 type = "shell"
