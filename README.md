@@ -1,5 +1,8 @@
 # omarchy-herdr-patches
 
+> [!CAUTION]
+> **If you install these patches, DO NOT bug the upstream Herdr developers if you have issues.** Always reproduce your problem completely on full, unpatched stock Herdr before contacting them—otherwise file an issue here instead.
+
 Keyboard-control patches, helper scripts, and a `Ctrl + Space` / `Ctrl + Alt` keybinding profile for [Herdr](https://github.com/herdrdev/herdr) on Omarchy, designed to pair with [omarchy-cheatsheet](https://github.com/ntwest/omarchy-cheatsheet).
 
 ## What is included
