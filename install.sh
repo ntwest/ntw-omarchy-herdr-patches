@@ -11,6 +11,7 @@ fi
 HERDR_UPSTREAM_URL="https://github.com/herdrdev/herdr.git"
 HERDR_REPO=""
 BIN_DIR="$HOME/.local/bin"
+BIN_DIR_EXPLICIT=false
 INSTALL_CONFIG=false
 REMOVE_CONFIG=false
 STOCK_MODE=false
@@ -56,6 +57,7 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--bin-dir)
 		BIN_DIR="${2:?--bin-dir requires a directory}"
+		BIN_DIR_EXPLICIT=true
 		shift 2
 		;;
 	--config)
@@ -103,15 +105,13 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-BIN_DIR="${BIN_DIR%/}"
-if [[ -z "$BIN_DIR" ]]; then
-	BIN_DIR="/"
-fi
+BIN_DIR="$(realpath -m "$BIN_DIR")"
 
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-herdr-patches"
 BUILD_DIR="${HERDR_BUILD_DIR:-$CACHE_ROOT/herdr-$TARGET_HERDR_VERSION}"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-herdr-patches"
 MARKER_FILE="$STATE_DIR/installed-binary"
+CHEATSHEET_MARKER="$STATE_DIR/installed-cheatsheet"
 CONFIG_TARGET="${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml"
 CHEATSHEET_TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-cheatsheet/shortcuts/tui_herdr.json"
 
@@ -166,7 +166,7 @@ check_required_tools() {
 }
 
 do_install_config() {
-	local cfg_args=(config --apply --target "$CONFIG_TARGET")
+	local cfg_args=(config --apply --target "$CONFIG_TARGET" --bin-dir "$BIN_DIR")
 	if $STOCK_MODE; then
 		cfg_args+=(--stock)
 	fi
@@ -185,7 +185,7 @@ do_remove_config() {
 }
 
 do_install_cheatsheet() {
-	local cs_args=(cheatsheet --apply --target "$CHEATSHEET_TARGET")
+	local cs_args=(cheatsheet --apply --target "$CHEATSHEET_TARGET" --marker "$CHEATSHEET_MARKER")
 	if $DRY_RUN; then
 		cs_args+=(--dry-run)
 	fi
@@ -193,7 +193,7 @@ do_install_cheatsheet() {
 }
 
 do_remove_cheatsheet() {
-	local cs_args=(cheatsheet --remove --target "$CHEATSHEET_TARGET")
+	local cs_args=(cheatsheet --remove --target "$CHEATSHEET_TARGET" --marker "$CHEATSHEET_MARKER")
 	if $DRY_RUN; then
 		cs_args+=(--dry-run)
 	fi
@@ -206,6 +206,12 @@ do_install_helpers() {
 }
 
 if $DO_BUILD; then
+	target_bin="$(realpath -m "$BIN_DIR/herdr")"
+	if [[ "$target_bin" == "/usr/bin/herdr" ]]; then
+		echo "Error: refusing to install patched binary to /usr/bin/herdr (resolved from $BIN_DIR)." >&2
+		exit 1
+	fi
+
 	check_required_tools
 
 	cat <<EOF
@@ -227,10 +233,10 @@ EOF
 		run git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
 		run git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
 		run git -C "$BUILD_DIR" clean -fd
-		run git -C "$BUILD_DIR" am --3way "${patches[@]}"
+		run git -C "$BUILD_DIR" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		run cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
-		run install -Dm755 "$BUILD_DIR/target/release/herdr" "$BIN_DIR/herdr"
-		printf '[dry-run] Would record installed binary %s in %s\n' "$BIN_DIR/herdr" "$MARKER_FILE"
+		run install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
+		printf '[dry-run] Would record installed binary %s in %s\n' "$target_bin" "$MARKER_FILE"
 	else
 		if [[ -d "$BUILD_DIR/.git" ]]; then
 			git -C "$BUILD_DIR" fetch --tags origin
@@ -244,11 +250,11 @@ EOF
 		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
 		git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
 		git -C "$BUILD_DIR" clean -fd
-		git -C "$BUILD_DIR" am --3way "${patches[@]}"
+		git -C "$BUILD_DIR" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
-		install -Dm755 "$BUILD_DIR/target/release/herdr" "$BIN_DIR/herdr"
+		install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
 		mkdir -p "$STATE_DIR"
-		printf '%s\n' "$BIN_DIR/herdr" >"$MARKER_FILE"
+		printf '%s\n' "$target_bin" >"$MARKER_FILE"
 	fi
 
 	do_install_helpers
@@ -276,12 +282,28 @@ EOF
 fi
 
 if $DO_UNINSTALL; then
-	target_bin="$BIN_DIR/herdr"
+	recorded_canon=""
+	if [[ -f "$MARKER_FILE" ]]; then
+		recorded_bin="$(tr -d '\r\n' <"$MARKER_FILE")"
+		if [[ -n "$recorded_bin" ]]; then
+			recorded_canon="$(realpath -m "$recorded_bin")"
+		fi
+	fi
+
+	if ! $BIN_DIR_EXPLICIT && [[ -n "$recorded_canon" ]]; then
+		target_bin="$recorded_canon"
+		helper_dir="$(dirname "$recorded_canon")"
+	else
+		target_bin="$(realpath -m "$BIN_DIR/herdr")"
+		helper_dir="$BIN_DIR"
+	fi
+
+	remove_marker=false
 	if [[ "$target_bin" == "/usr/bin/herdr" ]]; then
 		echo "Skipping binary removal: refusing to touch /usr/bin/herdr." >&2
 	elif [[ -f "$MARKER_FILE" ]]; then
-		recorded_bin="$(tr -d '\r\n' <"$MARKER_FILE")"
-		if [[ -n "$recorded_bin" && "$recorded_bin" != "/usr/bin/herdr" && "$recorded_bin" == "$target_bin" ]]; then
+		if [[ -n "$recorded_canon" && "$recorded_canon" != "/usr/bin/herdr" && "$recorded_canon" == "$target_bin" ]]; then
+			remove_marker=true
 			if [[ -e "$target_bin" || -L "$target_bin" ]]; then
 				run rm -f "$target_bin"
 				if ! $DRY_RUN; then
@@ -301,24 +323,30 @@ if $DO_UNINSTALL; then
 		fi
 	fi
 
-	for helper in herdr-last-tab herdr-workspace-shift; do
-		helper_path="$BIN_DIR/$helper"
-		if $DRY_RUN; then
-			run rm -f "$helper_path"
-		elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
-			rm -f "$helper_path"
-			echo "Removed $helper_path"
-		else
-			echo "Helper already absent: $helper_path"
-		fi
-	done
+	if [[ "$helper_dir" == "/usr/bin" ]]; then
+		echo "Skipping helper removal: refusing to touch /usr/bin." >&2
+	else
+		for helper in herdr-last-tab herdr-workspace-shift; do
+			helper_path="$helper_dir/$helper"
+			if $DRY_RUN; then
+				run rm -f "$helper_path"
+			elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
+				rm -f "$helper_path"
+				echo "Removed $helper_path"
+			else
+				echo "Helper already absent: $helper_path"
+			fi
+		done
+	fi
 
 	do_remove_config
 	do_remove_cheatsheet
 
 	if $DRY_RUN; then
 		run rm -rf "$BUILD_DIR"
-		run rm -rf "$STATE_DIR"
+		if $remove_marker; then
+			run rm -f "$MARKER_FILE"
+		fi
 	else
 		if [[ -d "$BUILD_DIR" ]]; then
 			rm -rf "$BUILD_DIR"
@@ -327,9 +355,12 @@ if $DO_UNINSTALL; then
 		if [[ -d "$CACHE_ROOT" ]]; then
 			rmdir "$CACHE_ROOT" 2>/dev/null || true
 		fi
+		if $remove_marker && [[ -e "$MARKER_FILE" || -L "$MARKER_FILE" ]]; then
+			rm -f "$MARKER_FILE"
+			echo "Removed marker file: $MARKER_FILE"
+		fi
 		if [[ -d "$STATE_DIR" ]]; then
-			rm -rf "$STATE_DIR"
-			echo "Removed state directory: $STATE_DIR"
+			rmdir "$STATE_DIR" 2>/dev/null || true
 		fi
 	fi
 
@@ -373,5 +404,5 @@ if $APPLY_PATCHES; then
 		exit 1
 	fi
 	patches=("$REPO_DIR"/patches/*.patch)
-	run git -C "$HERDR_REPO" am --3way "${patches[@]}"
+	run git -C "$HERDR_REPO" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 fi

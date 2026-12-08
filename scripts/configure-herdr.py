@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -49,13 +50,27 @@ def _chord_requires_patches(chord: str) -> bool:
     return any(tok in PATCHED_KEY_TOKENS for tok in tokens)
 
 
+def _resolve_helper_prefix(bin_dir: str | Path | None) -> str:
+    """Return the helper path prefix, keeping ~/.local/bin when bin_dir is the default."""
+    if bin_dir is None:
+        return "~/.local/bin"
+    default_dir = (Path.home() / ".local" / "bin").resolve(strict=False)
+    resolved = Path(bin_dir).expanduser().resolve(strict=False)
+    if resolved == default_dir:
+        return "~/.local/bin"
+    resolved_str = str(resolved).rstrip("/")
+    return resolved_str
+
+
 def load_profile(
     stock: bool = False,
+    bin_dir: str | Path | None = None,
 ) -> tuple[dict[str, str | list[str]], list[dict[str, str]]]:
     """Load key bindings and [[keys.command]] entries from config/config.toml."""
     raw = SOURCE_CONFIG.read_text(encoding="utf-8")
     data = tomllib.loads(raw)
     keys_table: dict[str, Any] = data.get("keys", {})
+    helper_prefix = _resolve_helper_prefix(bin_dir)
 
     bindings: dict[str, str | list[str]] = {}
     commands: list[dict[str, str]] = []
@@ -68,7 +83,14 @@ def load_profile(
                 entry_key = str(entry.get("key", ""))
                 if stock and _chord_requires_patches(entry_key):
                     continue
-                commands.append({k: str(v) for k, v in entry.items()})
+                normalized = {k: str(v) for k, v in entry.items()}
+                cmd_val = normalized.get("command", "")
+                if cmd_val.startswith("~/.local/bin/"):
+                    suffix = cmd_val[len("~/.local/bin/") :]
+                    normalized["command"] = (
+                        f"{helper_prefix}/{suffix}" if helper_prefix else f"/{suffix}"
+                    )
+                commands.append(normalized)
             continue
 
         if stock and key.endswith("_10"):
@@ -317,16 +339,56 @@ def _shadow_overlapping_keys(
     return out
 
 
-def _unshadow_keys(text: str) -> str:
-    """Restore lines previously shadowed with SHADOWED_PREFIX."""
+def _find_shadowed_groups(lines: list[str]) -> list[tuple[int, int]]:
+    """Group shadowed lines into logical TOML assignment spans."""
+    groups: list[tuple[int, int]] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        if not lines[idx].startswith(SHADOWED_PREFIX):
+            idx += 1
+            continue
+        start = idx
+        unshadowed = lines[idx][len(SHADOWED_PREFIX) :]
+        multiline_delim, bracket_depth = _scan_toml_line_state(unshadowed, None, 0)
+        idx += 1
+        while (
+            (multiline_delim is not None or bracket_depth > 0)
+            and idx < total
+            and lines[idx].startswith(SHADOWED_PREFIX)
+        ):
+            unshadowed = lines[idx][len(SHADOWED_PREFIX) :]
+            multiline_delim, bracket_depth = _scan_toml_line_state(
+                unshadowed, multiline_delim, bracket_depth
+            )
+            idx += 1
+        groups.append((start, idx))
+    return groups
+
+
+def _unshadow_keys_individually(text: str) -> tuple[str, bool]:
+    """Restore shadowed assignment groups individually, keeping any conflicting group shadowed."""
     lines = text.splitlines()
-    out: list[str] = []
-    for line in lines:
-        if line.startswith(SHADOWED_PREFIX):
-            out.append(line[len(SHADOWED_PREFIX) :])
-        else:
-            out.append(line)
-    return _collapse_trailing_and_extra_blanks(out)
+    groups = _find_shadowed_groups(lines)
+    if not groups:
+        return text, False
+
+    current = list(lines)
+    unshadowed_any = False
+    for start, end in groups:
+        candidate = list(current)
+        for pos in range(start, end):
+            candidate[pos] = candidate[pos][len(SHADOWED_PREFIX) :]
+        try:
+            tomllib.loads("\n".join(candidate))
+        except tomllib.TOMLDecodeError:
+            continue
+        current = candidate
+        unshadowed_any = True
+
+    if not unshadowed_any:
+        return text, False
+    return _collapse_trailing_and_extra_blanks(current), True
 
 
 def _remove_empty_keys_table(text: str) -> str:
@@ -343,15 +405,16 @@ def _remove_empty_keys_table(text: str) -> str:
     return text
 
 
-def _filter_duplicate_commands(
-    existing_parsed: dict[str, Any],
-    commands: list[dict[str, str]],
-) -> list[dict[str, str]]:
-    """Skip managed [[keys.command]] entries that collide with existing user commands."""
-    existing_keys = existing_parsed.get("keys", {})
+def _extract_existing_commands(
+    parsed: dict[str, Any],
+) -> tuple[set[str], set[tuple[str, str]]]:
+    """Extract normalized keys and (type, command) pairs from parsed [[keys.command]]."""
+    existing_keys = parsed.get("keys", {})
     existing_cmds = (
         existing_keys.get("command", []) if isinstance(existing_keys, dict) else []
     )
+    if not isinstance(existing_cmds, list):
+        existing_cmds = []
 
     seen_keys: set[str] = set()
     seen_commands: set[tuple[str, str]] = set()
@@ -365,6 +428,15 @@ def _filter_duplicate_commands(
         c = str(entry.get("command", "")).strip()
         if c:
             seen_commands.add((t, c))
+    return seen_keys, seen_commands
+
+
+def _filter_duplicate_commands(
+    existing_parsed: dict[str, Any],
+    commands: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Skip managed [[keys.command]] entries that collide with existing user commands."""
+    seen_keys, seen_commands = _extract_existing_commands(existing_parsed)
 
     filtered: list[dict[str, str]] = []
     for entry in commands:
@@ -377,14 +449,20 @@ def _filter_duplicate_commands(
     return filtered
 
 
-def patch_config_text(existing_text: str, stock: bool = False) -> str:
+def patch_config_text(
+    existing_text: str,
+    stock: bool = False,
+    bin_dir: str | Path | None = None,
+) -> str:
     """Merge the omarchy-herdr-patches profile into existing_text non-destructively."""
     if existing_text.strip():
         # Refuse to modify invalid TOML.
         tomllib.loads(existing_text)
 
-    bindings, commands = load_profile(stock=stock)
+    bindings, commands = load_profile(stock=stock, bin_dir=bin_dir)
     stripped_text, _ = strip_managed_blocks(existing_text)
+    if SHADOWED_PREFIX in stripped_text:
+        stripped_text, _ = _unshadow_keys_individually(stripped_text)
     existing_parsed = tomllib.loads(stripped_text) if stripped_text.strip() else {}
 
     managed_keys_lines = render_keys_block(bindings)
@@ -437,20 +515,17 @@ def remove_config_text(existing_text: str) -> tuple[str, bool]:
         tomllib.loads(existing_text)
 
     stripped_text, removed = strip_managed_blocks(existing_text)
-    had_shadowed = SHADOWED_PREFIX in stripped_text
-    if had_shadowed:
-        candidate = _unshadow_keys(stripped_text)
-        try:
-            tomllib.loads(candidate)
-            stripped_text = candidate
-        except tomllib.TOMLDecodeError:
-            # Keep shadowed lines commented if user re-added the same keys manually.
-            pass
+    unshadowed_any = False
+    if SHADOWED_PREFIX in stripped_text:
+        stripped_text, unshadowed_any = _unshadow_keys_individually(stripped_text)
+
+    if not removed and not unshadowed_any:
+        return existing_text, False
 
     cleaned = _remove_empty_keys_table(stripped_text)
     if cleaned.strip():
         tomllib.loads(cleaned)
-    return cleaned, (removed or had_shadowed)
+    return cleaned, (cleaned != existing_text)
 
 
 def _create_backup(target: Path) -> Path:
@@ -500,21 +575,22 @@ def cmd_config(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        bindings, commands = load_profile(stock=args.stock)
+        bindings, commands = load_profile(stock=args.stock, bin_dir=args.bin_dir)
         keys_table = parsed.get("keys", {})
+        if not isinstance(keys_table, dict):
+            print(
+                f"MISMATCH: [keys] is not a table in {target}",
+                file=sys.stderr,
+            )
+            return 1
         missing_or_wrong = [k for k, v in bindings.items() if keys_table.get(k) != v]
-        existing_cmds = (
-            keys_table.get("command", []) if isinstance(keys_table, dict) else []
-        )
-        existing_cmd_keys = {
-            str(e.get("key", "")).strip().lower()
-            for e in existing_cmds
-            if isinstance(e, dict)
-        }
+        seen_keys, seen_commands = _extract_existing_commands(parsed)
         missing_cmds = [
             c["key"]
             for c in commands
-            if c.get("key", "").strip().lower() not in existing_cmd_keys
+            if c.get("key", "").strip().lower() not in seen_keys
+            and (c.get("type", "").strip(), c.get("command", "").strip())
+            not in seen_commands
         ]
         if missing_or_wrong or missing_cmds:
             if missing_or_wrong:
@@ -536,7 +612,9 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     if args.apply:
         try:
-            rendered = patch_config_text(existing_text, stock=args.stock)
+            rendered = patch_config_text(
+                existing_text, stock=args.stock, bin_dir=args.bin_dir
+            )
         except (tomllib.TOMLDecodeError, ValueError) as exc:
             print(f"Error: refusing to modify {target}: {exc}", file=sys.stderr)
             return 1
@@ -584,8 +662,41 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cheatsheet_is_managed(target: Path, marker: Path | None) -> bool:
+    """Return True if target matches our bundled cheatsheet or a recorded install marker."""
+    target_bytes = target.read_bytes()
+    if SOURCE_CHEATSHEET.exists() and target_bytes == SOURCE_CHEATSHEET.read_bytes():
+        return True
+    if marker is not None and marker.exists():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        if isinstance(data, dict):
+            recorded_target = data.get("target")
+            recorded_sha = data.get("sha256")
+            if (
+                isinstance(recorded_target, str)
+                and isinstance(recorded_sha, str)
+                and Path(recorded_target).resolve(strict=False)
+                == target.resolve(strict=False)
+                and recorded_sha == hashlib.sha256(target_bytes).hexdigest()
+            ):
+                return True
+    return False
+
+
+def _write_cheatsheet_marker(marker: Path, target: Path, content: str) -> None:
+    payload = {
+        "target": str(target.resolve(strict=False)),
+        "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+    }
+    _atomic_write_text(marker, json.dumps(payload, indent=2) + "\n")
+
+
 def cmd_cheatsheet(args: argparse.Namespace) -> int:
     target = Path(args.target).expanduser()
+    marker = Path(args.marker).expanduser() if args.marker else None
 
     if args.apply:
         if not SOURCE_CHEATSHEET.exists():
@@ -598,6 +709,8 @@ def cmd_cheatsheet(args: argparse.Namespace) -> int:
         json.loads(content)  # Validate source JSON before touching anything.
 
         if target.exists() and target.read_text(encoding="utf-8") == content:
+            if marker is not None and not args.dry_run:
+                _write_cheatsheet_marker(marker, target, content)
             print(f"Already up to date: {target}")
             return 0
 
@@ -610,17 +723,28 @@ def cmd_cheatsheet(args: argparse.Namespace) -> int:
             backup = _create_backup(target)
             print(f"Backed up existing cheatsheet to {backup}")
         _atomic_write_text(target, content)
+        if marker is not None:
+            _write_cheatsheet_marker(marker, target, content)
         print(f"Installed cheatsheet override to {target}")
         return 0
 
     if args.remove:
         if not target.exists():
+            if marker is not None and marker.exists() and not args.dry_run:
+                marker.unlink(missing_ok=True)
             print(f"Nothing to remove: {target} does not exist")
+            return 0
+        if not _cheatsheet_is_managed(target, marker):
+            print(
+                f"Skipping cheatsheet removal: {target} was not installed by omarchy-herdr-patches"
+            )
             return 0
         if args.dry_run:
             print(f"[dry-run] Would remove {target}")
             return 0
         target.unlink()
+        if marker is not None and marker.exists():
+            marker.unlink(missing_ok=True)
         print(f"Removed {target}")
         return 0
 
@@ -654,6 +778,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use stock Herdr v0.9.5 bindings only (omit pageup/pagedown/home/end and *_10)",
     )
     config_parser.add_argument(
+        "--bin-dir",
+        default=None,
+        help="Directory containing helper scripts (default: ~/.local/bin)",
+    )
+    config_parser.add_argument(
         "--target",
         default=str(DEFAULT_CONFIG_TARGET),
         help=f"Path to Herdr config.toml (default: {DEFAULT_CONFIG_TARGET})",
@@ -679,6 +808,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         default=str(DEFAULT_CHEATSHEET_TARGET),
         help=f"Destination path (default: {DEFAULT_CHEATSHEET_TARGET})",
+    )
+    cs_parser.add_argument(
+        "--marker",
+        default=None,
+        help="Optional marker file recording the installed cheatsheet path and hash",
     )
     cs_parser.add_argument(
         "--dry-run",

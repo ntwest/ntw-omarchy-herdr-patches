@@ -39,11 +39,11 @@ After `--build` completes, close open Herdr windows and stop the running server 
 ./install.sh --uninstall
 ```
 
-`--uninstall` removes `<bin-dir>/herdr` only if it matches the binary recorded in `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/installed-binary`, never touches `/usr/bin/herdr`, and preserves unrelated sections in `~/.config/herdr/config.toml`.
+Without `--bin-dir`, `--uninstall` reads the recorded binary path from `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/installed-binary` (and removes helpers from its directory). With an explicit `--bin-dir`, it removes `<bin-dir>/herdr` and clears the marker only if the canonical path matches the marker. It never touches `/usr/bin/herdr` (even via `/bin`), preserves unrelated files in `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/` (such as a cloned `repo/`), preserves user-authored `tui_herdr.json` overrides, and keeps unrelated sections in `~/.config/herdr/config.toml`.
 
 ## 1. Declarative configuration
 
-Start here. Pair these files with `~/.config/hypr/cheatsheet-keyboard.lua` (which moves desktop chords onto `SUPER`) so `Ctrl + Space` (prefix) and `Ctrl + Alt` (direct) belong cleanly to Herdr.
+Start here. Pair these files with `~/.config/hypr/cheatsheet-keyboard.lua` (which moves desktop chords onto `SUPER` when **Apply Layered Chord Rebinds** / `rebinds --apply` is enabled) so `Ctrl + Space` (prefix) and `Ctrl + Alt` (direct) belong cleanly to Herdr.
 
 ### Herdr keybindings (`config/config.toml`)
 
@@ -63,7 +63,7 @@ Apply the key profile non-destructively with `./install.sh --config` (it backs u
 ./install.sh --remove-config
 ```
 
-You can also run `scripts/configure-herdr.py` directly (supports `config --apply`, `config --remove`, `config --check`, `--stock`, `--target PATH`, and `--dry-run`), or merge `config/config.toml` into `~/.config/herdr/config.toml` by hand. The file is divided into three sections:
+You can also run `scripts/configure-herdr.py` directly (supports `config --apply`, `config --remove`, `config --check`, `--stock`, `--bin-dir DIR`, `--target PATH`, `--dry-run`, plus `cheatsheet --apply` and `cheatsheet --remove`), or merge `config/config.toml` into `~/.config/herdr/config.toml` by hand. The file is divided into three sections:
 
 1. **Works on stock Herdr `v0.9.5`** — prefix chords, direct `Ctrl + Alt` pane/tab/workspace bindings, and `resize_pane_* = ""` unbinds so `swap_pane_*` can use `Ctrl + Alt + Shift + Arrows`.
 2. **Requires patches `0001`–`0003` on Herdr `v0.9.5`** — `home`/`end`/`pageup`/`pagedown` chords and 10-step workspace jump/reorder (`previous_workspace_10`, `next_workspace_10`, `move_workspace_up_10`, `move_workspace_down_10`). On stock Herdr `v0.9.5`, keep `previous_workspace = "prefix+shift+p"` / `next_workspace = "prefix+shift+n"` and omit the `*_10` entries.
