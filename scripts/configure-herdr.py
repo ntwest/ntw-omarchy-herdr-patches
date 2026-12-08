@@ -618,13 +618,23 @@ def remove_config_text(existing_text: str) -> tuple[str, bool]:
 
 def _create_backup(target: Path) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    backup = target.with_name(f"{target.name}.bak.{stamp}")
-    counter = 1
-    while backup.exists():
-        backup = target.with_name(f"{target.name}.bak.{stamp}.{counter}")
-        counter += 1
-    backup.write_bytes(target.read_bytes())
-    return backup
+    data = target.read_bytes()
+    counter = 0
+    while True:
+        suffix = f".bak.{stamp}" if counter == 0 else f".bak.{stamp}.{counter}"
+        backup = target.with_name(f"{target.name}{suffix}")
+        try:
+            fd = os.open(
+                backup,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+        except FileExistsError:
+            counter += 1
+            continue
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        return backup
 
 
 def _atomic_write_text(target: Path, content: str) -> None:

@@ -256,7 +256,16 @@ do_install_helpers() {
 }
 
 if $DO_BUILD; then
-	target_bin="$(realpath -m "$BIN_DIR/herdr")"
+	raw_target_bin="$BIN_DIR/herdr"
+	if [[ -L "$raw_target_bin" ]]; then
+		echo "Error: refusing to overwrite symlink at $raw_target_bin." >&2
+		exit 1
+	fi
+	if [[ -L "$BIN_DIR/herdr-last-tab" ]]; then
+		echo "Error: refusing to overwrite symlink at $BIN_DIR/herdr-last-tab." >&2
+		exit 1
+	fi
+	target_bin="$(realpath -m "$raw_target_bin")"
 	if [[ "$target_bin" == "/usr/bin/herdr" ]]; then
 		echo "Error: refusing to install patched binary to /usr/bin/herdr (resolved from $BIN_DIR)." >&2
 		exit 1
@@ -391,7 +400,9 @@ if $DO_UNINSTALL; then
 			if [[ -L "$target_bin" ]]; then
 				echo "Skipping binary removal: refusing to remove symlink at $target_bin." >&2
 			elif [[ -f "$target_bin" ]]; then
-				if [[ -n "$recorded_bin_sha" && "$(sha256sum "$target_bin" | awk '{print $1}')" != "$recorded_bin_sha" ]]; then
+				if [[ -z "$recorded_bin_sha" ]]; then
+					echo "Skipping binary removal: missing SHA-256 digest in $MARKER_FILE (preserving $target_bin)." >&2
+				elif [[ "$(sha256sum "$target_bin" | awk '{print $1}')" != "$recorded_bin_sha" ]]; then
 					echo "Skipping binary removal: $target_bin was modified after install." >&2
 				else
 					run rm -f "$target_bin"
@@ -424,10 +435,10 @@ if $DO_UNINSTALL; then
 		elif [[ -L "$helper_path" ]]; then
 			echo "Skipping helper removal: refusing to remove symlink at $helper_path." >&2
 		elif [[ -f "$helper_path" ]]; then
-			if [[ -n "$recorded_helper_sha" && "$(sha256sum "$helper_path" | awk '{print $1}')" != "$recorded_helper_sha" ]]; then
+			if [[ -z "$recorded_helper_sha" ]]; then
+				echo "Skipping helper removal: missing SHA-256 digest in $MARKER_FILE (preserving $helper_path)." >&2
+			elif [[ "$(sha256sum "$helper_path" | awk '{print $1}')" != "$recorded_helper_sha" ]]; then
 				echo "Skipping helper removal: $helper_path was modified after install." >&2
-			elif [[ -z "$recorded_helper_sha" && ! -f "$MARKER_FILE" ]]; then
-				echo "Skipping helper removal: unverified ownership for $helper_path." >&2
 			else
 				rm -f "$helper_path"
 				echo "Removed $helper_path"
