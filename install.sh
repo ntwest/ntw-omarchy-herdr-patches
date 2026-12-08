@@ -313,11 +313,24 @@ EOF
 		git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
-		mkdir -p "$STATE_DIR"
-		printf '%s\n' "$target_bin" >"$MARKER_FILE"
 	fi
 
 	do_install_helpers
+	if ! $DRY_RUN; then
+		mkdir -p "$STATE_DIR"
+		bin_sha="$(sha256sum "$target_bin" | awk '{print $1}')"
+		helper_path="$BIN_DIR/herdr-last-tab"
+		helper_sha=""
+		if [[ -f "$helper_path" && ! -L "$helper_path" ]]; then
+			helper_sha="$(sha256sum "$helper_path" | awk '{print $1}')"
+		fi
+		{
+			printf '%s\n' "$target_bin"
+			printf 'bin_sha256=%s\n' "$bin_sha"
+			printf 'helper_path=%s\n' "$helper_path"
+			printf 'helper_sha256=%s\n' "$helper_sha"
+		} >"$MARKER_FILE"
+	fi
 	do_install_config
 	do_install_cheatsheet
 
@@ -342,32 +355,49 @@ EOF
 fi
 
 if $DO_UNINSTALL; then
-	recorded_canon=""
-	if [[ -f "$MARKER_FILE" ]]; then
-		recorded_bin="$(tr -d '\r\n' <"$MARKER_FILE")"
-		if [[ -n "$recorded_bin" ]]; then
-			recorded_canon="$(realpath -m "$recorded_bin")"
-		fi
+	recorded_bin=""
+	recorded_bin_sha=""
+	recorded_helper_path=""
+	recorded_helper_sha=""
+	if [[ -f "$MARKER_FILE" && ! -L "$MARKER_FILE" ]]; then
+		while IFS= read -r line; do
+			line="${line%$'\r'}"
+			if [[ -z "$recorded_bin" && "$line" != *=* ]]; then
+				recorded_bin="$line"
+			elif [[ "$line" == bin_sha256=* ]]; then
+				recorded_bin_sha="${line#bin_sha256=}"
+			elif [[ "$line" == helper_path=* ]]; then
+				recorded_helper_path="${line#helper_path=}"
+			elif [[ "$line" == helper_sha256=* ]]; then
+				recorded_helper_sha="${line#helper_sha256=}"
+			fi
+		done <"$MARKER_FILE"
 	fi
 
-	if ! $BIN_DIR_EXPLICIT && [[ -n "$recorded_canon" ]]; then
-		target_bin="$recorded_canon"
-		helper_dir="$(dirname "$recorded_canon")"
+	if ! $BIN_DIR_EXPLICIT && [[ -n "$recorded_bin" ]]; then
+		target_bin="$recorded_bin"
+		helper_dir="$(dirname "$recorded_bin")"
 	else
-		target_bin="$(realpath -m "$BIN_DIR/herdr")"
+		target_bin="$BIN_DIR/herdr"
 		helper_dir="$BIN_DIR"
 	fi
 
 	remove_marker=false
 	if [[ "$target_bin" == "/usr/bin/herdr" ]]; then
 		echo "Skipping binary removal: refusing to touch /usr/bin/herdr." >&2
-	elif [[ -f "$MARKER_FILE" ]]; then
-		if [[ -n "$recorded_canon" && "$recorded_canon" != "/usr/bin/herdr" && "$recorded_canon" == "$target_bin" ]]; then
+	elif [[ -f "$MARKER_FILE" && ! -L "$MARKER_FILE" ]]; then
+		if [[ -n "$recorded_bin" && "$recorded_bin" != "/usr/bin/herdr" && "$recorded_bin" == "$target_bin" ]]; then
 			remove_marker=true
-			if [[ -e "$target_bin" || -L "$target_bin" ]]; then
-				run rm -f "$target_bin"
-				if ! $DRY_RUN; then
-					echo "Removed patched binary: $target_bin"
+			if [[ -L "$target_bin" ]]; then
+				echo "Skipping binary removal: refusing to remove symlink at $target_bin." >&2
+			elif [[ -f "$target_bin" ]]; then
+				if [[ -n "$recorded_bin_sha" && "$(sha256sum "$target_bin" | awk '{print $1}')" != "$recorded_bin_sha" ]]; then
+					echo "Skipping binary removal: $target_bin was modified after install." >&2
+				else
+					run rm -f "$target_bin"
+					if ! $DRY_RUN; then
+						echo "Removed patched binary: $target_bin"
+					fi
 				fi
 			else
 				echo "Patched binary already absent: $target_bin"
@@ -386,12 +416,22 @@ if $DO_UNINSTALL; then
 	if [[ "$helper_dir" == "/usr/bin" ]]; then
 		echo "Skipping helper removal: refusing to touch /usr/bin." >&2
 	else
-		helper_path="$helper_dir/herdr-last-tab"
-		if $DRY_RUN; then
+		helper_path="${recorded_helper_path:-$helper_dir/herdr-last-tab}"
+		if [[ "$helper_path" == "/usr/bin/"* ]]; then
+			echo "Skipping helper removal: refusing to touch /usr/bin." >&2
+		elif $DRY_RUN; then
 			run rm -f "$helper_path"
-		elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
-			rm -f "$helper_path"
-			echo "Removed $helper_path"
+		elif [[ -L "$helper_path" ]]; then
+			echo "Skipping helper removal: refusing to remove symlink at $helper_path." >&2
+		elif [[ -f "$helper_path" ]]; then
+			if [[ -n "$recorded_helper_sha" && "$(sha256sum "$helper_path" | awk '{print $1}')" != "$recorded_helper_sha" ]]; then
+				echo "Skipping helper removal: $helper_path was modified after install." >&2
+			elif [[ -z "$recorded_helper_sha" && ! -f "$MARKER_FILE" ]]; then
+				echo "Skipping helper removal: unverified ownership for $helper_path." >&2
+			else
+				rm -f "$helper_path"
+				echo "Removed $helper_path"
+			fi
 		else
 			echo "Helper already absent: $helper_path"
 		fi
