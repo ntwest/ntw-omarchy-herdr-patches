@@ -124,7 +124,7 @@
       "title": "Workspaces & Pickers",
       "shortcuts": [
         {
-          "keys": "Ctrl + Alt + Shift + T / Ctrl + Alt + N / Ctrl + Space then Shift + C",
+          "keys": "Ctrl + Alt + N / Ctrl + Space then Shift + C",
           "action": "New workspace"
         },
         {

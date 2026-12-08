@@ -50,7 +50,7 @@ move_tab_previous = "ctrl+alt+["
 move_tab_next = "ctrl+alt+]"
 
 # Workspaces (stock v0.9.5 bindings)
-new_workspace = ["prefix+shift+c", "ctrl+alt+shift+t", "ctrl+alt+n"]
+new_workspace = ["prefix+shift+c", "ctrl+alt+n"]
 rename_workspace = ["prefix+shift+r", "ctrl+alt+shift+r"]
 close_workspace = ["prefix+shift+k", "ctrl+alt+shift+w"]
 
