@@ -217,7 +217,7 @@ default = "codex"
         self.assertEqual(cfg.main(["config", "--remove", "--target", str(target)]), 0)
 
         after = target.read_text(encoding="utf-8")
-        self.assertNotIn("omarchy-herdr-patches", after)
+        self.assertNotIn("ntw-omarchy-herdr-patches", after)
         parsed = tomllib.loads(after)
         self.assertEqual(parsed["theme"], {"name": "tokyo-night"})
         self.assertEqual(parsed["agents"], {"default": "codex"})
@@ -389,7 +389,7 @@ default = "codex"
         bin_dir.mkdir(parents=True)
         fake_herdr = bin_dir / "herdr"
         fake_herdr.write_text("#!/bin/sh\n", encoding="utf-8")
-        marker = xdg_data / "omarchy-herdr-patches" / "installed-binary"
+        marker = xdg_data / "ntw-omarchy-herdr-patches" / "installed-binary"
         marker.parent.mkdir(parents=True)
         marker.write_text(f"{fake_herdr}\n", encoding="utf-8")
         helper = bin_dir / "herdr-last-tab"
@@ -470,10 +470,10 @@ default = "codex"
         # Add a fake marked binary and fake build cache.
         fake_herdr = bin_dir / "herdr"
         fake_herdr.write_text("#!/bin/sh\necho patched\n", encoding="utf-8")
-        state_dir = xdg_data / "omarchy-herdr-patches"
+        state_dir = xdg_data / "ntw-omarchy-herdr-patches"
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_dir / "installed-binary").write_text(f"{fake_herdr}\n", encoding="utf-8")
-        build_dir = xdg_cache / "omarchy-herdr-patches" / "herdr-v0.9.5"
+        build_dir = xdg_cache / "ntw-omarchy-herdr-patches" / "herdr-v0.9.5"
         build_dir.mkdir(parents=True, exist_ok=True)
         (build_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
 
@@ -484,7 +484,9 @@ default = "codex"
         self.assertTrue((bin_dir / "herdr-last-tab").exists())
         self.assertTrue((bin_dir / "herdr-workspace-shift").exists())
         self.assertTrue(cheatsheet_path.exists())
-        self.assertIn("omarchy-herdr-patches", config_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            "ntw-omarchy-herdr-patches", config_path.read_text(encoding="utf-8")
+        )
 
         # Run --uninstall.
         uninstall_result = subprocess.run(
@@ -512,7 +514,7 @@ default = "codex"
 
         # Unrelated config.toml sections survive intact and managed blocks are gone.
         after_config = config_path.read_text(encoding="utf-8")
-        self.assertNotIn("omarchy-herdr-patches", after_config)
+        self.assertNotIn("ntw-omarchy-herdr-patches", after_config)
         parsed = tomllib.loads(after_config)
         self.assertEqual(
             parsed,
@@ -574,7 +576,7 @@ default = "codex"
         self.assertIn("/usr/bin/herdr", build_res.stderr)
 
         # --uninstall --bin-dir /bin must refuse to touch /usr/bin/herdr and preserve marker.
-        marker = xdg_data / "omarchy-herdr-patches" / "installed-binary"
+        marker = xdg_data / "ntw-omarchy-herdr-patches" / "installed-binary"
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{self.tmp_dir / 'other-bin' / 'herdr'}\n", encoding="utf-8")
 
@@ -603,7 +605,7 @@ default = "codex"
         helper = custom_bin / "herdr-last-tab"
         helper.write_text("#!/bin/sh\n", encoding="utf-8")
 
-        state_dir = xdg_data / "omarchy-herdr-patches"
+        state_dir = xdg_data / "ntw-omarchy-herdr-patches"
         repo_clone = state_dir / "repo"
         repo_clone.mkdir(parents=True)
         sentinel = repo_clone / "HERDR_VERSION"
@@ -649,7 +651,7 @@ default = "codex"
         other_herdr = other_bin_dir / "herdr"
         other_herdr.write_text("#!/bin/sh\n", encoding="utf-8")
 
-        marker = xdg_data / "omarchy-herdr-patches" / "installed-binary"
+        marker = xdg_data / "ntw-omarchy-herdr-patches" / "installed-binary"
         marker.parent.mkdir(parents=True)
         marker.write_text(f"{recorded_herdr}\n", encoding="utf-8")
 
@@ -888,7 +890,7 @@ default = "codex"
         self.assertEqual(cfg.main(["config", "--apply", "--target", str(target)]), 0)
         full_text = target.read_text(encoding="utf-8")
         self.assertIn(
-            '# [omarchy-herdr-patches shadowed] previous_workspace_10 = "ctrl+alt+p"',
+            '# [ntw-omarchy-herdr-patches shadowed] previous_workspace_10 = "ctrl+alt+p"',
             full_text,
         )
 
@@ -901,7 +903,7 @@ default = "codex"
         self.assertEqual(parsed["keys"]["prefix"], "ctrl+space")
         self.assertEqual(parsed["keys"]["previous_workspace_10"], "ctrl+alt+p")
         self.assertNotIn(
-            "# [omarchy-herdr-patches shadowed] previous_workspace_10", stock_text
+            "# [ntw-omarchy-herdr-patches shadowed] previous_workspace_10", stock_text
         )
 
     def test_remove_individual_unshadow_and_idempotency_no_spurious_backup(
@@ -913,11 +915,11 @@ default = "codex"
         original = (
             "[keys]\n"
             'prefix = "ctrl+b"\n'
-            '# [omarchy-herdr-patches shadowed] prefix = "ctrl+a"\n'
-            "# [omarchy-herdr-patches shadowed] new_tab = [\n"
-            '# [omarchy-herdr-patches shadowed]     "ctrl+t",\n'
-            '# [omarchy-herdr-patches shadowed]     "prefix+t",\n'
-            "# [omarchy-herdr-patches shadowed] ]\n"
+            '# [ntw-omarchy-herdr-patches shadowed] prefix = "ctrl+a"\n'
+            "# [ntw-omarchy-herdr-patches shadowed] new_tab = [\n"
+            '# [ntw-omarchy-herdr-patches shadowed]     "ctrl+t",\n'
+            '# [ntw-omarchy-herdr-patches shadowed]     "prefix+t",\n'
+            "# [ntw-omarchy-herdr-patches shadowed] ]\n"
         )
         target.write_text(original, encoding="utf-8")
 
@@ -928,7 +930,7 @@ default = "codex"
         self.assertEqual(parsed["keys"]["prefix"], "ctrl+b")
         self.assertEqual(parsed["keys"]["new_tab"], ["ctrl+t", "prefix+t"])
         self.assertIn(
-            '# [omarchy-herdr-patches shadowed] prefix = "ctrl+a"', after_first
+            '# [ntw-omarchy-herdr-patches shadowed] prefix = "ctrl+a"', after_first
         )
 
         backups_after_first = list(target.parent.glob("config.toml.bak.*"))

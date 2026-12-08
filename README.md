@@ -1,4 +1,4 @@
-# omarchy-herdr-patches
+# ntw-omarchy-herdr-patches
 
 > [!CAUTION]
 > **If you install these patches, DO NOT bug the upstream Herdr developers if you have issues.** Always reproduce your problem completely on full, unpatched stock Herdr before contacting them—otherwise file an issue here instead.
@@ -39,7 +39,7 @@ After `--build` completes, close open Herdr windows and stop the running server 
 ./install.sh --uninstall
 ```
 
-Without `--bin-dir`, `--uninstall` reads the recorded binary path from `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/installed-binary` (and removes helpers from its directory). With an explicit `--bin-dir`, it removes `<bin-dir>/herdr` and clears the marker only if the canonical path matches the marker. It never touches `/usr/bin/herdr` (even via `/bin`), preserves unrelated files in `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/` (such as a cloned `repo/`), preserves user-authored `tui_herdr.json` overrides, and keeps unrelated sections in `~/.config/herdr/config.toml`.
+Without `--bin-dir`, `--uninstall` reads the recorded binary path from `${XDG_DATA_HOME:-~/.local/share}/ntw-omarchy-herdr-patches/installed-binary` (and removes helpers from its directory). With an explicit `--bin-dir`, it removes `<bin-dir>/herdr` and clears the marker only if the canonical path matches the marker. It never touches `/usr/bin/herdr` (even via `/bin`), preserves unrelated files in `${XDG_DATA_HOME:-~/.local/share}/ntw-omarchy-herdr-patches/` (such as a cloned `repo/`), preserves user-authored `tui_herdr.json` overrides, and keeps unrelated sections in `~/.config/herdr/config.toml`.
 
 ## 1. Declarative configuration
 
@@ -117,7 +117,7 @@ Check out `v0.9.5` in your Herdr repository and apply the patches:
 
 ```bash
 git -C /path/to/herdr checkout v0.9.5
-git -C /path/to/herdr am --3way /path/to/omarchy-herdr-patches/patches/*.patch
+git -C /path/to/herdr am --3way /path/to/ntw-omarchy-herdr-patches/patches/*.patch
 ```
 
 Or use `./install.sh --apply-to` (which verifies the checkout is at `v0.9.5` unless `--force` is passed):

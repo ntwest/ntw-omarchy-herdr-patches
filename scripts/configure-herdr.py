@@ -29,15 +29,17 @@ DEFAULT_CHEATSHEET_TARGET = (
     / "tui_herdr.json"
 )
 
-KEYS_BEGIN = "# >>> omarchy-herdr-patches keys (managed; do not edit inside markers)"
-KEYS_END = "# <<< omarchy-herdr-patches keys"
-COMMANDS_BEGIN = (
-    "# >>> omarchy-herdr-patches commands (managed; do not edit inside markers)"
+KEYS_BEGIN = (
+    "# >>> ntw-omarchy-herdr-patches keys (managed; do not edit inside markers)"
 )
-COMMANDS_END = "# <<< omarchy-herdr-patches commands"
-MANAGED_BEGIN_PREFIX = "# >>> omarchy-herdr-patches"
-MANAGED_END_PREFIX = "# <<< omarchy-herdr-patches"
-SHADOWED_PREFIX = "# [omarchy-herdr-patches shadowed] "
+KEYS_END = "# <<< ntw-omarchy-herdr-patches keys"
+COMMANDS_BEGIN = (
+    "# >>> ntw-omarchy-herdr-patches commands (managed; do not edit inside markers)"
+)
+COMMANDS_END = "# <<< ntw-omarchy-herdr-patches commands"
+MANAGED_BEGIN_PREFIX = "# >>> ntw-omarchy-herdr-patches"
+MANAGED_END_PREFIX = "# <<< ntw-omarchy-herdr-patches"
+SHADOWED_PREFIX = "# [ntw-omarchy-herdr-patches shadowed] "
 
 PATCHED_KEY_TOKENS = frozenset({"home", "end", "pageup", "pagedown"})
 
@@ -150,7 +152,7 @@ def render_commands_block(commands: list[dict[str, str]]) -> list[str]:
 
 
 def strip_managed_blocks(text: str) -> tuple[str, bool]:
-    """Remove all managed omarchy-herdr-patches blocks from text."""
+    """Remove all managed ntw-omarchy-herdr-patches blocks from text."""
     lines = text.splitlines()
     out: list[str] = []
     inside = False
@@ -169,7 +171,9 @@ def strip_managed_blocks(text: str) -> tuple[str, bool]:
         out.append(line)
 
     if inside:
-        raise ValueError("Unclosed omarchy-herdr-patches managed block in target file")
+        raise ValueError(
+            "Unclosed ntw-omarchy-herdr-patches managed block in target file"
+        )
 
     result = _collapse_trailing_and_extra_blanks(out)
     return result, removed
@@ -454,7 +458,7 @@ def patch_config_text(
     stock: bool = False,
     bin_dir: str | Path | None = None,
 ) -> str:
-    """Merge the omarchy-herdr-patches profile into existing_text non-destructively."""
+    """Merge the ntw-omarchy-herdr-patches profile into existing_text non-destructively."""
     if existing_text.strip():
         # Refuse to modify invalid TOML.
         tomllib.loads(existing_text)
@@ -571,7 +575,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             return 1
         if MANAGED_BEGIN_PREFIX not in raw or MANAGED_END_PREFIX not in raw:
             print(
-                f"NOT CONFIGURED: {target} has no omarchy-herdr-patches block",
+                f"NOT CONFIGURED: {target} has no ntw-omarchy-herdr-patches block",
                 file=sys.stderr,
             )
             return 1
@@ -648,15 +652,17 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"Error: refusing to modify {target}: {exc}", file=sys.stderr)
             return 1
         if not changed:
-            print(f"Nothing to remove: no omarchy-herdr-patches block in {target}")
+            print(f"Nothing to remove: no ntw-omarchy-herdr-patches block in {target}")
             return 0
         if args.dry_run:
-            print(f"[dry-run] Would remove omarchy-herdr-patches blocks from {target}")
+            print(
+                f"[dry-run] Would remove ntw-omarchy-herdr-patches blocks from {target}"
+            )
             return 0
         backup = _create_backup(target)
         print(f"Backed up existing config to {backup}")
         _atomic_write_text(target, cleaned)
-        print(f"Removed omarchy-herdr-patches blocks from {target}")
+        print(f"Removed ntw-omarchy-herdr-patches blocks from {target}")
         return 0
 
     return 2
@@ -736,7 +742,7 @@ def cmd_cheatsheet(args: argparse.Namespace) -> int:
             return 0
         if not _cheatsheet_is_managed(target, marker):
             print(
-                f"Skipping cheatsheet removal: {target} was not installed by omarchy-herdr-patches"
+                f"Skipping cheatsheet removal: {target} was not installed by ntw-omarchy-herdr-patches"
             )
             return 0
         if args.dry_run:
@@ -760,7 +766,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_parser = subparsers.add_parser(
         "config",
-        help="Manage the omarchy-herdr-patches block in Herdr's config.toml",
+        help="Manage the ntw-omarchy-herdr-patches block in Herdr's config.toml",
     )
     config_mode = config_parser.add_mutually_exclusive_group(required=True)
     config_mode.add_argument(

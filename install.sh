@@ -34,7 +34,7 @@ Options:
   --uninstall          Remove patched binary (if recorded), helpers, config, cheatsheet, and cache
   --bin-dir <dir>      Destination bin directory for --build, --helpers, and --uninstall (default: ~/.local/bin)
   --config             Merge keybindings into ~/.config/herdr/config.toml non-destructively
-  --remove-config      Remove managed omarchy-herdr-patches blocks from ~/.config/herdr/config.toml
+  --remove-config      Remove managed ntw-omarchy-herdr-patches blocks from ~/.config/herdr/config.toml
   --stock              With --config, apply stock Herdr $TARGET_HERDR_VERSION bindings only
   --cheatsheet         Install config/tui_herdr.json to ~/.local/share/omarchy-cheatsheet/shortcuts/
   --helpers            Install bin/herdr-last-tab and bin/herdr-workspace-shift to <bin-dir>
@@ -107,9 +107,9 @@ done
 
 BIN_DIR="$(realpath -m "$BIN_DIR")"
 
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-herdr-patches"
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/ntw-omarchy-herdr-patches"
 BUILD_DIR="${HERDR_BUILD_DIR:-$CACHE_ROOT/herdr-$TARGET_HERDR_VERSION}"
-STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-herdr-patches"
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ntw-omarchy-herdr-patches"
 MARKER_FILE="$STATE_DIR/installed-binary"
 CHEATSHEET_MARKER="$STATE_DIR/installed-cheatsheet"
 CONFIG_TARGET="${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml"
@@ -217,7 +217,7 @@ if $DO_BUILD; then
 	cat <<EOF
 CAUTION: Building a locally patched Herdr ($TARGET_HERDR_VERSION).
 Do NOT report issues from this patched build to the upstream Herdr developers.
-Always reproduce on unpatched stock Herdr first, or file issues in omarchy-herdr-patches.
+Always reproduce on unpatched stock Herdr first, or file issues in ntw-omarchy-herdr-patches.
 
 EOF
 
@@ -233,7 +233,7 @@ EOF
 		run git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
 		run git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
 		run git -C "$BUILD_DIR" clean -fd
-		run git -C "$BUILD_DIR" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
+		run git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		run cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		run install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
 		printf '[dry-run] Would record installed binary %s in %s\n' "$target_bin" "$MARKER_FILE"
@@ -250,7 +250,7 @@ EOF
 		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
 		git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
 		git -C "$BUILD_DIR" clean -fd
-		git -C "$BUILD_DIR" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
+		git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
 		mkdir -p "$STATE_DIR"
@@ -404,5 +404,5 @@ if $APPLY_PATCHES; then
 		exit 1
 	fi
 	patches=("$REPO_DIR"/patches/*.patch)
-	run git -C "$HERDR_REPO" -c user.name="omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
+	run git -C "$HERDR_REPO" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 fi
