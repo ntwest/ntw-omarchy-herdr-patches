@@ -150,10 +150,60 @@ run() {
 	fi
 }
 
+ensure_cargo() {
+	if [[ -d "$HOME/.cargo/bin" ]] && [[ ":$PATH:" != *":$HOME/.cargo/bin:"* ]]; then
+		export PATH="$HOME/.cargo/bin:$PATH"
+	fi
+	if command -v cargo >/dev/null 2>&1; then
+		return 0
+	fi
+	if $DRY_RUN; then
+		if command -v omarchy-install-dev-env >/dev/null 2>&1; then
+			echo "[dry-run] cargo not found; would prompt to run: omarchy-install-dev-env rust"
+		else
+			echo "[dry-run] cargo not found; would require Rust (cargo) before building"
+		fi
+		return 0
+	fi
+	if command -v omarchy-install-dev-env >/dev/null 2>&1; then
+		if [[ -t 0 ]]; then
+			local reply=""
+			printf 'Rust (cargo) is required to build Herdr %s.\n' "$TARGET_HERDR_VERSION"
+			printf 'Install Rust via Omarchy now (omarchy-install-dev-env rust)? [Y/n] '
+			read -r reply || true
+			case "$reply" in
+			"" | [Yy] | [Yy][Ee][Ss])
+				omarchy-install-dev-env rust
+				if [[ -d "$HOME/.cargo/bin" ]] && [[ ":$PATH:" != *":$HOME/.cargo/bin:"* ]]; then
+					export PATH="$HOME/.cargo/bin:$PATH"
+				fi
+				if command -v cargo >/dev/null 2>&1; then
+					return 0
+				fi
+				echo "Error: omarchy-install-dev-env rust finished, but cargo is still not on PATH." >&2
+				exit 1
+				;;
+			*)
+				echo "Aborted. Install Rust via Omarchy Menu -> Install -> Development -> Rust (or 'omarchy-install-dev-env rust') and re-run." >&2
+				exit 1
+				;;
+			esac
+		else
+			echo "Error: missing required tool for --build: cargo" >&2
+			echo "Install Rust via Omarchy Menu -> Install -> Development -> Rust (or run 'omarchy-install-dev-env rust') and re-run." >&2
+			exit 1
+		fi
+	fi
+	echo "Error: missing required tool for --build: cargo" >&2
+	echo "Install Rust (cargo) via Omarchy Menu -> Install -> Development -> Rust or https://rustup.rs and re-run." >&2
+	exit 1
+}
+
 check_required_tools() {
+	ensure_cargo
 	local missing=()
 	local tool
-	for tool in git cargo python3 jq socat; do
+	for tool in git python3 jq socat; do
 		if ! command -v "$tool" >/dev/null 2>&1; then
 			missing+=("$tool")
 		fi
