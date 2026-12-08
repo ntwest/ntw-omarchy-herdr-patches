@@ -50,8 +50,48 @@ class ConfigureHerdrTests(unittest.TestCase):
         self.assertEqual(
             keys["previous_workspace"], ["prefix+shift+p", "ctrl+alt+pageup"]
         )
-        self.assertEqual(keys["previous_workspace_10"], "ctrl+alt+home")
-        self.assertEqual(len(keys["command"]), 3)
+        self.assertEqual(
+            keys["workspace_jump"],
+            [
+                {
+                    "key": "ctrl+alt+home",
+                    "direction": "up",
+                    "step": 5,
+                    "mode": "focus",
+                },
+                {
+                    "key": "ctrl+alt+end",
+                    "direction": "down",
+                    "step": 5,
+                    "mode": "focus",
+                },
+                {
+                    "key": "ctrl+alt+shift+home",
+                    "direction": "up",
+                    "step": 5,
+                    "mode": "move",
+                },
+                {
+                    "key": "ctrl+alt+shift+end",
+                    "direction": "down",
+                    "step": 5,
+                    "mode": "move",
+                },
+                {
+                    "key": "ctrl+alt+shift+pageup",
+                    "direction": "up",
+                    "step": 1,
+                    "mode": "move",
+                },
+                {
+                    "key": "ctrl+alt+shift+pagedown",
+                    "direction": "down",
+                    "step": 1,
+                    "mode": "move",
+                },
+            ],
+        )
+        self.assertEqual(len(keys["command"]), 1)
         self.assertEqual(keys["command"][0]["key"], "ctrl+alt+0")
 
         # No backup should be created for a fresh file.
@@ -129,8 +169,9 @@ command = "~/.local/bin/herdr-last-tab"
         cmd_keys = [entry["key"] for entry in parsed["keys"]["command"]]
         self.assertEqual(cmd_keys.count("ctrl+alt+9"), 1)
         self.assertEqual(cmd_keys.count("ctrl+alt+0"), 1)
-        self.assertIn("ctrl+alt+shift+pageup", cmd_keys)
-        self.assertIn("ctrl+alt+shift+pagedown", cmd_keys)
+        jump_keys = [entry["key"] for entry in parsed["keys"]["workspace_jump"]]
+        self.assertIn("ctrl+alt+shift+pageup", jump_keys)
+        self.assertIn("ctrl+alt+shift+pagedown", jump_keys)
 
     def test_idempotency(self) -> None:
         target = self.tmp_dir / "config.toml"
@@ -169,14 +210,8 @@ command = "~/.local/bin/herdr-last-tab"
         self.assertEqual(keys["previous_workspace"], "prefix+shift+p")
         self.assertEqual(keys["next_workspace"], "prefix+shift+n")
 
-        # Patched-only *_10 keys omitted.
-        for patched_key in (
-            "previous_workspace_10",
-            "next_workspace_10",
-            "move_workspace_up_10",
-            "move_workspace_down_10",
-        ):
-            self.assertNotIn(patched_key, keys)
+        # Patched-only [[keys.workspace_jump]] entries omitted.
+        self.assertNotIn("workspace_jump", keys)
 
         # No pageup/pagedown/home/end anywhere in values.
         for key, value in keys.items():
@@ -368,7 +403,6 @@ default = "codex"
         self.assertIn("cargo build --release", out)
         self.assertIn(str(bin_dir / "herdr"), out)
         self.assertIn(str(bin_dir / "herdr-last-tab"), out)
-        self.assertIn(str(bin_dir / "herdr-workspace-shift"), out)
         self.assertIn("config.toml", out)
         self.assertIn("tui_herdr.json", out)
         self.assertIn("herdr server stop", out)
@@ -482,7 +516,6 @@ default = "codex"
         )
         self.assertTrue(fake_herdr.exists())
         self.assertTrue((bin_dir / "herdr-last-tab").exists())
-        self.assertTrue((bin_dir / "herdr-workspace-shift").exists())
         self.assertTrue(cheatsheet_path.exists())
         self.assertIn(
             "ntw-omarchy-herdr-patches", config_path.read_text(encoding="utf-8")
@@ -507,7 +540,6 @@ default = "codex"
         # Binary, helpers, cheatsheet, build cache, and state dir are all removed.
         self.assertFalse(fake_herdr.exists())
         self.assertFalse((bin_dir / "herdr-last-tab").exists())
-        self.assertFalse((bin_dir / "herdr-workspace-shift").exists())
         self.assertFalse(cheatsheet_path.exists())
         self.assertFalse(build_dir.exists())
         self.assertFalse(state_dir.exists())
@@ -818,9 +850,7 @@ default = "codex"
         parsed = tomllib.loads(target.read_text(encoding="utf-8"))
         cmds = [entry["command"] for entry in parsed["keys"]["command"]]
         resolved_bin = str(custom_bin.resolve(strict=False))
-        self.assertIn(f"{resolved_bin}/herdr-last-tab", cmds)
-        self.assertIn(f"{resolved_bin}/herdr-workspace-shift up", cmds)
-        self.assertIn(f"{resolved_bin}/herdr-workspace-shift down", cmds)
+        self.assertEqual(cmds, [f"{resolved_bin}/herdr-last-tab"])
 
         self.assertEqual(
             cfg.main(
@@ -881,30 +911,57 @@ default = "codex"
         sh_cmds = [entry["command"] for entry in sh_parsed["keys"]["command"]]
         self.assertIn(f"{resolved_bin}/herdr-last-tab", sh_cmds)
 
-    def test_switch_from_full_to_stock_unshadows_user_keys(self) -> None:
+    def test_switch_from_full_to_stock_removes_workspace_jumps_and_unshadows_user_keys(
+        self,
+    ) -> None:
         target = self.tmp_dir / "config.toml"
-        original = '[keys]\nprefix = "ctrl+a"\nprevious_workspace_10 = "ctrl+alt+p"\n'
+        original = '[keys]\nprefix = "ctrl+a"\nprevious_workspace = "ctrl+alt+p"\n'
         target.write_text(original, encoding="utf-8")
 
-        # Apply full profile: both prefix and previous_workspace_10 are shadowed.
+        # Apply full profile: prefix and previous_workspace are shadowed, workspace_jump added.
         self.assertEqual(cfg.main(["config", "--apply", "--target", str(target)]), 0)
         full_text = target.read_text(encoding="utf-8")
         self.assertIn(
-            '# [ntw-omarchy-herdr-patches shadowed] previous_workspace_10 = "ctrl+alt+p"',
+            '# [ntw-omarchy-herdr-patches shadowed] previous_workspace = "ctrl+alt+p"',
             full_text,
         )
+        self.assertIn("[[keys.workspace_jump]]", full_text)
 
-        # Switch to --stock: previous_workspace_10 is not in stock profile, so it must be restored.
+        # Switch to --stock: [[keys.workspace_jump]] block is removed.
         self.assertEqual(
             cfg.main(["config", "--apply", "--stock", "--target", str(target)]), 0
         )
         stock_text = target.read_text(encoding="utf-8")
         parsed = tomllib.loads(stock_text)
         self.assertEqual(parsed["keys"]["prefix"], "ctrl+space")
-        self.assertEqual(parsed["keys"]["previous_workspace_10"], "ctrl+alt+p")
-        self.assertNotIn(
-            "# [ntw-omarchy-herdr-patches shadowed] previous_workspace_10", stock_text
+        self.assertEqual(parsed["keys"]["previous_workspace"], "prefix+shift+p")
+        self.assertNotIn("workspace_jump", parsed["keys"])
+
+    def test_workspace_jump_deduplicates_on_user_key_and_checks(self) -> None:
+        target = self.tmp_dir / "config.toml"
+        original = (
+            "[[keys.workspace_jump]]\n"
+            'key = "ctrl+alt+home"\n'
+            'direction = "up"\n'
+            "step = 10\n"
+            'mode = "focus"\n'
         )
+        target.write_text(original, encoding="utf-8")
+
+        self.assertEqual(cfg.main(["config", "--apply", "--target", str(target)]), 0)
+        parsed = tomllib.loads(target.read_text(encoding="utf-8"))
+        jumps = parsed["keys"]["workspace_jump"]
+        self.assertEqual(len(jumps), 6)
+        home_entries = [j for j in jumps if j["key"].lower() == "ctrl+alt+home"]
+        self.assertEqual(len(home_entries), 1)
+        self.assertEqual(home_entries[0]["step"], 10)
+        self.assertEqual(cfg.main(["config", "--check", "--target", str(target)]), 0)
+
+        # --remove strips managed [[keys.workspace_jump]] while keeping user entry.
+        self.assertEqual(cfg.main(["config", "--remove", "--target", str(target)]), 0)
+        after_remove = tomllib.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(len(after_remove["keys"]["workspace_jump"]), 1)
+        self.assertEqual(after_remove["keys"]["workspace_jump"][0]["step"], 10)
 
     def test_remove_individual_unshadow_and_idempotency_no_spurious_backup(
         self,

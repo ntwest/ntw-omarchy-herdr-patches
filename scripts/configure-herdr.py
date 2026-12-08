@@ -33,6 +33,8 @@ KEYS_BEGIN = (
     "# >>> ntw-omarchy-herdr-patches keys (managed; do not edit inside markers)"
 )
 KEYS_END = "# <<< ntw-omarchy-herdr-patches keys"
+WORKSPACE_JUMPS_BEGIN = "# >>> ntw-omarchy-herdr-patches workspace_jumps (managed; do not edit inside markers)"
+WORKSPACE_JUMPS_END = "# <<< ntw-omarchy-herdr-patches workspace_jumps"
 COMMANDS_BEGIN = (
     "# >>> ntw-omarchy-herdr-patches commands (managed; do not edit inside markers)"
 )
@@ -67,17 +69,37 @@ def _resolve_helper_prefix(bin_dir: str | Path | None) -> str:
 def load_profile(
     stock: bool = False,
     bin_dir: str | Path | None = None,
-) -> tuple[dict[str, str | list[str]], list[dict[str, str]]]:
-    """Load key bindings and [[keys.command]] entries from config/config.toml."""
+) -> tuple[
+    dict[str, int | str | list[str]],
+    list[dict[str, str | int]],
+    list[dict[str, str]],
+]:
+    """Load key bindings, [[keys.workspace_jump]], and [[keys.command]] from config/config.toml."""
     raw = SOURCE_CONFIG.read_text(encoding="utf-8")
     data = tomllib.loads(raw)
     keys_table: dict[str, Any] = data.get("keys", {})
     helper_prefix = _resolve_helper_prefix(bin_dir)
 
-    bindings: dict[str, str | list[str]] = {}
+    bindings: dict[str, int | str | list[str]] = {}
+    workspace_jumps: list[dict[str, str | int]] = []
     commands: list[dict[str, str]] = []
 
     for key, value in keys_table.items():
+        if key == "workspace_jump":
+            if stock:
+                continue
+            for entry in value:
+                if not isinstance(entry, dict):
+                    continue
+                normalized_jump: dict[str, str | int] = {}
+                for field, field_val in entry.items():
+                    if isinstance(field_val, int) and not isinstance(field_val, bool):
+                        normalized_jump[field] = field_val
+                    else:
+                        normalized_jump[field] = str(field_val)
+                workspace_jumps.append(normalized_jump)
+            continue
+
         if key == "command":
             for entry in value:
                 if not isinstance(entry, dict):
@@ -95,10 +117,9 @@ def load_profile(
                 commands.append(normalized)
             continue
 
-        if stock and key.endswith("_10"):
-            continue
-
-        if isinstance(value, str):
+        if isinstance(value, int) and not isinstance(value, bool):
+            bindings[key] = value
+        elif isinstance(value, str):
             if stock and _chord_requires_patches(value):
                 continue
             bindings[key] = value
@@ -112,24 +133,46 @@ def load_profile(
             else:
                 bindings[key] = chords
 
-    return bindings, commands
+    return bindings, workspace_jumps, commands
 
 
 def _format_toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _format_toml_value(value: str | list[str]) -> str:
+def _format_toml_value(value: int | str | list[str]) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
     if isinstance(value, str):
         return _format_toml_string(value)
     return "[" + ", ".join(_format_toml_string(item) for item in value) + "]"
 
 
-def render_keys_block(bindings: dict[str, str | list[str]]) -> list[str]:
+def render_keys_block(bindings: dict[str, int | str | list[str]]) -> list[str]:
     lines = [KEYS_BEGIN]
     for key, value in bindings.items():
         lines.append(f"{key} = {_format_toml_value(value)}")
     lines.append(KEYS_END)
+    return lines
+
+
+def render_workspace_jumps_block(
+    workspace_jumps: list[dict[str, str | int]],
+) -> list[str]:
+    if not workspace_jumps:
+        return []
+    lines = [WORKSPACE_JUMPS_BEGIN]
+    for idx, entry in enumerate(workspace_jumps):
+        if idx > 0:
+            lines.append("")
+        lines.append("[[keys.workspace_jump]]")
+        for field in ("key", "direction", "step", "mode"):
+            if field in entry:
+                lines.append(f"{field} = {_format_toml_value(entry[field])}")
+        for field, value in entry.items():
+            if field not in ("key", "direction", "step", "mode"):
+                lines.append(f"{field} = {_format_toml_value(value)}")
+    lines.append(WORKSPACE_JUMPS_END)
     return lines
 
 
@@ -409,6 +452,40 @@ def _remove_empty_keys_table(text: str) -> str:
     return text
 
 
+def _extract_existing_workspace_jumps(parsed: dict[str, Any]) -> set[str]:
+    """Extract normalized keys from parsed [[keys.workspace_jump]]."""
+    existing_keys = parsed.get("keys", {})
+    existing_jumps = (
+        existing_keys.get("workspace_jump", [])
+        if isinstance(existing_keys, dict)
+        else []
+    )
+    if not isinstance(existing_jumps, list):
+        existing_jumps = []
+
+    seen_keys: set[str] = set()
+    for entry in existing_jumps:
+        if not isinstance(entry, dict):
+            continue
+        k = str(entry.get("key", "")).strip().lower()
+        if k:
+            seen_keys.add(k)
+    return seen_keys
+
+
+def _filter_duplicate_workspace_jumps(
+    existing_parsed: dict[str, Any],
+    workspace_jumps: list[dict[str, str | int]],
+) -> list[dict[str, str | int]]:
+    """Skip managed [[keys.workspace_jump]] entries whose key collides with user entries."""
+    seen_keys = _extract_existing_workspace_jumps(existing_parsed)
+    return [
+        entry
+        for entry in workspace_jumps
+        if str(entry.get("key", "")).strip().lower() not in seen_keys
+    ]
+
+
 def _extract_existing_commands(
     parsed: dict[str, Any],
 ) -> tuple[set[str], set[tuple[str, str]]]:
@@ -463,13 +540,15 @@ def patch_config_text(
         # Refuse to modify invalid TOML.
         tomllib.loads(existing_text)
 
-    bindings, commands = load_profile(stock=stock, bin_dir=bin_dir)
+    bindings, workspace_jumps, commands = load_profile(stock=stock, bin_dir=bin_dir)
     stripped_text, _ = strip_managed_blocks(existing_text)
     if SHADOWED_PREFIX in stripped_text:
         stripped_text, _ = _unshadow_keys_individually(stripped_text)
     existing_parsed = tomllib.loads(stripped_text) if stripped_text.strip() else {}
 
     managed_keys_lines = render_keys_block(bindings)
+    filtered_jumps = _filter_duplicate_workspace_jumps(existing_parsed, workspace_jumps)
+    managed_jumps_lines = render_workspace_jumps_block(filtered_jumps)
     filtered_commands = _filter_duplicate_commands(existing_parsed, commands)
     managed_commands_lines = render_commands_block(filtered_commands)
 
@@ -501,6 +580,11 @@ def patch_config_text(
             new_lines.append("")
         new_lines.append("[keys]")
         new_lines.extend(managed_keys_lines)
+
+    if managed_jumps_lines:
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append("")
+        new_lines.extend(managed_jumps_lines)
 
     if managed_commands_lines:
         if new_lines and new_lines[-1].strip() != "":
@@ -579,7 +663,9 @@ def cmd_config(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        bindings, commands = load_profile(stock=args.stock, bin_dir=args.bin_dir)
+        bindings, workspace_jumps, commands = load_profile(
+            stock=args.stock, bin_dir=args.bin_dir
+        )
         keys_table = parsed.get("keys", {})
         if not isinstance(keys_table, dict):
             print(
@@ -588,6 +674,12 @@ def cmd_config(args: argparse.Namespace) -> int:
             )
             return 1
         missing_or_wrong = [k for k, v in bindings.items() if keys_table.get(k) != v]
+        seen_jump_keys = _extract_existing_workspace_jumps(parsed)
+        missing_jumps = [
+            str(j["key"])
+            for j in workspace_jumps
+            if str(j.get("key", "")).strip().lower() not in seen_jump_keys
+        ]
         seen_keys, seen_commands = _extract_existing_commands(parsed)
         missing_cmds = [
             c["key"]
@@ -596,10 +688,16 @@ def cmd_config(args: argparse.Namespace) -> int:
             and (c.get("type", "").strip(), c.get("command", "").strip())
             not in seen_commands
         ]
-        if missing_or_wrong or missing_cmds:
+        if missing_or_wrong or missing_jumps or missing_cmds:
             if missing_or_wrong:
                 print(
                     f"MISMATCH: keys differ in {target}: {', '.join(missing_or_wrong)}",
+                    file=sys.stderr,
+                )
+            if missing_jumps:
+                print(
+                    f"MISMATCH: missing [[keys.workspace_jump]] keys in {target}: "
+                    f"{', '.join(missing_jumps)}",
                     file=sys.stderr,
                 )
             if missing_cmds:
@@ -781,7 +879,7 @@ def build_parser() -> argparse.ArgumentParser:
     config_parser.add_argument(
         "--stock",
         action="store_true",
-        help="Use stock Herdr v0.9.5 bindings only (omit pageup/pagedown/home/end and *_10)",
+        help="Use stock Herdr v0.9.5 bindings only (omit pageup/pagedown/home/end and [[keys.workspace_jump]])",
     )
     config_parser.add_argument(
         "--bin-dir",

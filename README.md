@@ -14,13 +14,13 @@ This repository targets **Herdr `v0.9.5`**, recorded in `HERDR_VERSION`.
 
 ## Quick start: build and install everything
 
-Run `./install.sh --build` to clone Herdr `v0.9.5`, apply all five patches, compile a release binary into `~/.local/bin/herdr`, and install the helpers, keybindings, and cheatsheet override in one step. Stock `/usr/bin/herdr` stays untouched. Building requires `git`, `cargo`, `python3`, `jq`, and `socat`.
+Run `./install.sh --build` to clone Herdr `v0.9.5`, apply all five patches, compile a release binary into `~/.local/bin/herdr`, and install the helper, keybindings, and cheatsheet override in one step. Stock `/usr/bin/herdr` stays untouched. Building requires `git`, `cargo`, `python3`, and `jq`.
 
 ```bash
 # Preview every step first
 ./install.sh --build --dry-run
 
-# Build and install (requires git, cargo, python3, jq, socat)
+# Build and install (requires git, cargo, python3, jq)
 ./install.sh --build
 
 # Or install binaries and helpers to a custom directory
@@ -60,7 +60,7 @@ Run `./install.sh --config` to apply the key profile non-destructively. It backs
 # Full profile (for patched Herdr v0.9.5)
 ./install.sh --config
 
-# Stock Herdr v0.9.5 profile (omits pageup/pagedown/home/end and *_10 bindings)
+# Stock Herdr v0.9.5 profile (omits pageup/pagedown/home/end and [[keys.workspace_jump]] bindings)
 ./install.sh --config --stock
 
 # Preview without modifying files
@@ -75,8 +75,8 @@ You can also run `scripts/configure-herdr.py` directly, or merge `config/config.
 `config/config.toml` has three sections:
 
 1. **Works on stock Herdr `v0.9.5`:** Prefix chords, direct `Ctrl + Alt` pane, tab, and workspace bindings, and `resize_pane_* = ""` unbinds so `swap_pane_*` can use `Ctrl + Alt + Shift + Arrows`.
-2. **Requires patches `0001`–`0003` on Herdr `v0.9.5`:** `home`, `end`, `pageup`, and `pagedown` chords plus 10-step workspace jump and reorder bindings (`previous_workspace_10`, `next_workspace_10`, `move_workspace_up_10`, and `move_workspace_down_10`). On stock Herdr `v0.9.5`, keep `previous_workspace = "prefix+shift+p"` and `next_workspace = "prefix+shift+n"`, and omit the `*_10` entries.
-3. **Optional `[[keys.command]]` helpers:** `herdr-last-tab` on `Ctrl + Alt + 0`, and `herdr-workspace-shift` on `Ctrl + Alt + Shift + PgUp/PgDn`.
+2. **Requires patches `0001`–`0003` on Herdr `v0.9.5`:** `home`, `end`, `pageup`, and `pagedown` chords plus repeatable `[[keys.workspace_jump]]` entries (default 5-step focus jump on `Ctrl + Alt + Home/End`, 5-step reorder on `Ctrl + Alt + Shift + Home/End`, and 1-step reorder on `Ctrl + Alt + Shift + PgUp/PgDn`). On stock Herdr `v0.9.5`, keep `previous_workspace = "prefix+shift+p"` and `next_workspace = "prefix+shift+n"`, and omit the `[[keys.workspace_jump]]` blocks.
+3. **Optional `[[keys.command]]` helper:** `herdr-last-tab` on `Ctrl + Alt + 0`.
 
 ### Cheatsheet override (`config/tui_herdr.json`)
 
@@ -92,18 +92,16 @@ Or copy the file manually:
 install -Dm644 config/tui_herdr.json ~/.local/share/omarchy-cheatsheet/shortcuts/tui_herdr.json
 ```
 
-## 2. Optional command helpers
+## 2. Optional command helper
 
-The scripts in `bin/` add two workspace and tab commands and require `jq` and `socat`:
+The script in `bin/` requires `jq`:
 
 - `bin/herdr-last-tab`: Focuses the final tab in the active workspace on `Ctrl + Alt + 0`. Works on stock Herdr `v0.9.5`.
-- `bin/herdr-workspace-shift`: Moves the active workspace up or down one slot without wrapping on `Ctrl + Alt + Shift + PgUp/PgDn`. The `PgUp`/`PgDn` keybinding requires patch `0001`, or you can rebind it on stock Herdr.
 
-Install them with `install` or `cp`:
+Install it with `install` or `cp`:
 
 ```bash
 install -Dm755 bin/herdr-last-tab ~/.local/bin/herdr-last-tab
-install -Dm755 bin/herdr-workspace-shift ~/.local/bin/herdr-workspace-shift
 ```
 
 Or run the convenience script:
@@ -118,7 +116,7 @@ Or run the convenience script:
 
 1. `0001-fix-support-home-and-page-keys-in-keybindings.patch`: Adds `home`, `end`, `pageup`, and `pagedown` keybinding parsing.
 2. `0002-fix-keep-a-moved-focused-workspace-visible-in-the-si.patch`: Keeps a moved focused workspace scrolled into view in the sidebar.
-3. `0003-feat-add-10-step-workspace-jump-and-reorder-keybindi.patch`: Adds `previous_workspace_10`, `next_workspace_10`, `move_workspace_up_10`, and `move_workspace_down_10`.
+3. `0003-feat-add-configurable-workspace-jump-bindings.patch`: Adds repeatable `[[keys.workspace_jump]]` bindings (`key`, `direction`, `step`, `mode`) for multi-step workspace jumping and reordering.
 4. `0004-feat-expose-client-selected-pane-lookup.patch`: Exposes per-client selected pane lookup over the Herdr socket API.
 5. `0005-feat-guard-pane-input-with-client-selection.patch`: Guards pane input with client selection across multi-window setups.
 

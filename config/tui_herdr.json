@@ -3,7 +3,7 @@
   "name": "Herdr",
   "docsUrl": "https://github.com/herdrdev/herdr",
   "source": "user",
-  "checked": "2026-12-07",
+  "checked": "2026-12-08",
   "sections": [
     {
       "title": "Prefix & Global",
@@ -145,15 +145,15 @@
         },
         {
           "keys": "Ctrl + Alt + Shift + PgUp / Ctrl + Alt + Shift + PgDn",
-          "action": "Reorder workspace earlier or later"
+          "action": "Move workspace up or down 1 slot"
         },
         {
           "keys": "Ctrl + Alt + Home / Ctrl + Alt + End",
-          "action": "Jump 10 workspaces back or forward"
+          "action": "Jump workspaces back or forward (default 5)"
         },
         {
           "keys": "Ctrl + Alt + Shift + Home / Ctrl + Alt + Shift + End",
-          "action": "Move workspace up or down by 10"
+          "action": "Move workspace up or down 5 slots"
         },
         {
           "keys": "Ctrl + Space then w",

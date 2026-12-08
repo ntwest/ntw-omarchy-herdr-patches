@@ -1,0 +1,735 @@
+From 5695d6c850b5ffb058798b966082f7ded67be650 Mon Sep 17 00:00:00 2001
+From: ntwest <7564298+ntwest@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 07:16:33 -0500
+Subject: [PATCH] feat: add configurable [[keys.workspace_jump]] bindings
+
+---
+ scripts/config_reference_check.py       |   2 +-
+ src/client/shell/actions.rs             |  67 ++++++++++++++
+ src/client/shell/endpoint_navigation.rs |  44 ++++++++-
+ src/client/shell/mouse.rs               |   2 +-
+ src/config.rs                           |   2 +-
+ src/config/keybinds.rs                  | 108 +++++++++++++++++++++-
+ src/config/model.rs                     |  37 ++++++++
+ src/input/keybind_help.rs               | 104 +++++++++++++--------
+ src/input/keybindings.rs                | 117 +++++++++++++++++++++++-
+ src/main.rs                             |   8 ++
+ 10 files changed, 443 insertions(+), 48 deletions(-)
+
+diff --git a/scripts/config_reference_check.py b/scripts/config_reference_check.py
+index c23b284b..b44763cd 100644
+--- a/scripts/config_reference_check.py
++++ b/scripts/config_reference_check.py
+@@ -30,7 +30,7 @@ ROOT_STRUCT = "Config"
+ 
+ # Dotted key prefixes that are open-ended (user-defined tables/arrays) and
+ # therefore not enumerable in a flat reference table.
+-SKIPPED_SUBTREES = ("keys.command",)
++SKIPPED_SUBTREES = ("keys.command", "keys.workspace_jump")
+ 
+ FIELD_RE = re.compile(r"^\s*pub ([a-z_][a-z0-9_]*):\s*(.+?),?\s*$")
+ STRUCT_RE = re.compile(r"^\s*pub(?:\(crate\))? struct ([A-Za-z0-9_]+)\s*\{\s*$")
+diff --git a/src/client/shell/actions.rs b/src/client/shell/actions.rs
+index 83819b0d..24733efc 100644
+--- a/src/client/shell/actions.rs
++++ b/src/client/shell/actions.rs
+@@ -963,6 +963,73 @@ impl ClientShellState {
+                 self.reveal_workspace(&workspace_id);
+                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
+             }
++            KeybindAction::WorkspaceJump {
++                direction,
++                step,
++                mode,
++            } => {
++                use crate::config::{WorkspaceJumpDirection, WorkspaceJumpMode};
++
++                let step = step.max(1);
++                match mode {
++                    WorkspaceJumpMode::Focus => {
++                        let entries = self.navigation_workspace_entries(snapshot);
++                        if entries.is_empty() {
++                            return None;
++                        }
++                        let current = entries
++                            .iter()
++                            .position(|entry| {
++                                snapshot.workspaces[entry.index].workspace_id == focused_workspace
++                            })
++                            .unwrap_or(0);
++                        let next = match direction {
++                            WorkspaceJumpDirection::Up => current.saturating_sub(step),
++                            WorkspaceJumpDirection::Down => current
++                                .saturating_add(step)
++                                .min(entries.len().saturating_sub(1)),
++                        };
++                        let workspace_id = snapshot.workspaces[entries[next].index]
++                            .workspace_id
++                            .clone();
++                        self.reveal_workspace(&workspace_id);
++                        Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
++                    }
++                    WorkspaceJumpMode::Move => {
++                        let roots = snapshot
++                            .workspaces
++                            .iter()
++                            .filter(|workspace| {
++                                !workspace
++                                    .worktree
++                                    .as_ref()
++                                    .is_some_and(|worktree| worktree.is_linked_worktree)
++                            })
++                            .collect::<Vec<_>>();
++                        let source_position = roots
++                            .iter()
++                            .position(|workspace| workspace.workspace_id == focused_workspace)?;
++                        let target_position = match direction {
++                            WorkspaceJumpDirection::Up => source_position.saturating_sub(step),
++                            WorkspaceJumpDirection::Down => source_position
++                                .saturating_add(step)
++                                .min(roots.len().saturating_sub(1)),
++                        };
++                        if target_position == source_position {
++                            return None;
++                        }
++                        let remaining = roots
++                            .iter()
++                            .copied()
++                            .filter(|workspace| workspace.workspace_id != focused_workspace)
++                            .collect::<Vec<_>>();
++                        let before_workspace_id = remaining
++                            .get(target_position)
++                            .map(|workspace| workspace.workspace_id.as_str());
++                        self.workspace_move_method(&focused_workspace, before_workspace_id)
++                    }
++                }
++            }
+             KeybindAction::SwitchTab(index) => {
+                 let tabs = snapshot
+                     .tabs
+diff --git a/src/client/shell/endpoint_navigation.rs b/src/client/shell/endpoint_navigation.rs
+index 3d99e5a6..7c7a2d83 100644
+--- a/src/client/shell/endpoint_navigation.rs
++++ b/src/client/shell/endpoint_navigation.rs
+@@ -105,13 +105,19 @@ impl ClientShellState {
+         action: crate::input::KeybindAction,
+         outcome: &mut ClientShellInput,
+     ) -> bool {
++        use crate::config::{WorkspaceJumpDirection, WorkspaceJumpMode};
+         use crate::input::KeybindAction;
+         if !self.multi_endpoint_active() {
+             return false;
+         }
+         if matches!(
+             action,
+-            KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
++            KeybindAction::PreviousWorkspace
++                | KeybindAction::NextWorkspace
++                | KeybindAction::WorkspaceJump {
++                    mode: WorkspaceJumpMode::Focus,
++                    ..
++                }
+         ) {
+             let workspaces = self
+                 .endpoints
+@@ -151,8 +157,40 @@ impl ClientShellState {
+                     (index + workspaces.len() - 1) % workspaces.len()
+                 }
+                 (Some(index), KeybindAction::NextWorkspace) => (index + 1) % workspaces.len(),
+-                (None, KeybindAction::PreviousWorkspace) => workspaces.len() - 1,
+-                (None, KeybindAction::NextWorkspace) => 0,
++                (
++                    Some(index),
++                    KeybindAction::WorkspaceJump {
++                        direction: WorkspaceJumpDirection::Up,
++                        step,
++                        mode: WorkspaceJumpMode::Focus,
++                    },
++                ) => index.saturating_sub(step.max(1)),
++                (
++                    Some(index),
++                    KeybindAction::WorkspaceJump {
++                        direction: WorkspaceJumpDirection::Down,
++                        step,
++                        mode: WorkspaceJumpMode::Focus,
++                    },
++                ) => index.saturating_add(step.max(1)).min(workspaces.len() - 1),
++                (
++                    None,
++                    KeybindAction::PreviousWorkspace
++                    | KeybindAction::WorkspaceJump {
++                        direction: WorkspaceJumpDirection::Up,
++                        mode: WorkspaceJumpMode::Focus,
++                        ..
++                    },
++                ) => workspaces.len() - 1,
++                (
++                    None,
++                    KeybindAction::NextWorkspace
++                    | KeybindAction::WorkspaceJump {
++                        direction: WorkspaceJumpDirection::Down,
++                        mode: WorkspaceJumpMode::Focus,
++                        ..
++                    },
++                ) => 0,
+                 _ => unreachable!("endpoint workspace navigation"),
+             };
+             let (endpoint_id, workspace_id) = workspaces[next].clone();
+diff --git a/src/client/shell/mouse.rs b/src/client/shell/mouse.rs
+index 8e873d68..1124e675 100644
+--- a/src/client/shell/mouse.rs
++++ b/src/client/shell/mouse.rs
+@@ -584,7 +584,7 @@ impl ClientShellState {
+             .map(|(_, target)| target)
+     }
+ 
+-    fn workspace_move_method(
++    pub(super) fn workspace_move_method(
+         &self,
+         source_workspace_id: &str,
+         before_workspace_id: Option<&str>,
+diff --git a/src/config.rs b/src/config.rs
+index 925423d9..af44b087 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -26,7 +26,7 @@ pub use self::{
+         ConfigReloadStatus, HostCursorModeConfig, NewTerminalCwdConfig, PaneBordersConfig,
+         ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle, TabBarPositionConfig,
+         ToastClipboardPosition, ToastConfig, ToastDelivery, ToastHerdrPosition,
+-        UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
++        UpdateChannelConfig, WorkspaceJumpDirection, WorkspaceJumpMode, MAX_TOAST_DELAY_SECONDS,
+     },
+     sidebar::{
+         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,
+diff --git a/src/config/keybinds.rs b/src/config/keybinds.rs
+index 17d15d2c..2d1a50a7 100644
+--- a/src/config/keybinds.rs
++++ b/src/config/keybinds.rs
+@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
+ use serde::{Deserialize, Serialize};
+ use tracing::warn;
+ 
+-use super::Config;
++use super::{Config, WorkspaceJumpDirection, WorkspaceJumpMode};
+ use crate::input::TerminalKey;
+ use crate::popup_size::PopupSize;
+ 
+@@ -325,6 +325,15 @@ impl IndexedKeybind {
+     }
+ }
+ 
++#[derive(Debug, Clone)]
++pub struct WorkspaceJumpKeybind {
++    pub bindings: ActionKeybinds,
++    pub label: String,
++    pub direction: WorkspaceJumpDirection,
++    pub step: usize,
++    pub mode: WorkspaceJumpMode,
++}
++
+ #[derive(Debug, Clone)]
+ pub struct CustomCommandKeybind {
+     pub bindings: ActionKeybinds,
+@@ -403,6 +412,7 @@ pub struct Keybinds {
+     pub resize_pane_up: ActionKeybinds,
+     pub resize_pane_right: ActionKeybinds,
+     pub toggle_sidebar: ActionKeybinds,
++    pub workspace_jumps: Vec<WorkspaceJumpKeybind>,
+     pub custom_commands: Vec<CustomCommandKeybind>,
+ }
+ 
+@@ -586,6 +596,7 @@ impl Config {
+             resize_pane_up: empty_action!(),
+             resize_pane_right: empty_action!(),
+             toggle_sidebar: empty_action!(),
++            workspace_jumps: Vec::new(),
+             custom_commands: Vec::new(),
+         };
+ 
+@@ -763,6 +774,12 @@ impl Config {
+             }
+ 
+             if source == BindingSource::User {
++                append_workspace_jump_bindings(
++                    self,
++                    &mut keybinds,
++                    &mut registry,
++                    &mut diagnostics,
++                );
+                 append_custom_command_bindings(
+                     self,
+                     &mut keybinds,
+@@ -798,6 +815,36 @@ fn reserve_navigate_runtime_keys(registry: &mut BindingRegistry) {
+     }
+ }
+ 
++fn append_workspace_jump_bindings(
++    config: &Config,
++    keybinds: &mut Keybinds,
++    registry: &mut BindingRegistry,
++    diagnostics: &mut Vec<String>,
++) {
++    for (index, jump) in config.keys.workspace_jump.iter().enumerate() {
++        let key_field = format!("keys.workspace_jump[{index}].key");
++        let binding_config = BindingConfig::One(jump.key.clone());
++        let bindings = parse_action_bindings(
++            &key_field,
++            &binding_config,
++            registry,
++            diagnostics,
++            BindingSource::User,
++        );
++        if bindings.bindings.is_empty() {
++            continue;
++        }
++        let label = bindings.label().unwrap_or_else(|| "unset".to_string());
++        keybinds.workspace_jumps.push(WorkspaceJumpKeybind {
++            bindings,
++            label,
++            direction: jump.direction,
++            step: jump.step.max(1),
++            mode: jump.mode,
++        });
++    }
++}
++
+ fn append_custom_command_bindings(
+     config: &Config,
+     keybinds: &mut Keybinds,
+@@ -2653,4 +2700,63 @@ width = "80%"
+             .iter()
+             .any(|diag| diag.contains("popup size on non-popup custom command")));
+     }
++
++    #[test]
++    fn workspace_jump_bindings_compile_with_defaults_and_clamping() {
++        let config: Config = toml::from_str(
++            r#"
++[[keys.workspace_jump]]
++key = "ctrl+alt+home"
++direction = "up"
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+end"
++direction = "down"
++step = 10
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+shift+pageup"
++direction = "up"
++step = 1
++mode = "move"
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+shift+pagedown"
++direction = "down"
++step = 0
++mode = "move"
++"#,
++        )
++        .unwrap();
++
++        let keybinds = config.keybinds();
++        assert_eq!(keybinds.workspace_jumps.len(), 4);
++        assert_eq!(
++            keybinds.workspace_jumps[0].direction,
++            WorkspaceJumpDirection::Up
++        );
++        assert_eq!(keybinds.workspace_jumps[0].step, 5);
++        assert_eq!(keybinds.workspace_jumps[0].mode, WorkspaceJumpMode::Focus);
++
++        assert_eq!(
++            keybinds.workspace_jumps[1].direction,
++            WorkspaceJumpDirection::Down
++        );
++        assert_eq!(keybinds.workspace_jumps[1].step, 10);
++        assert_eq!(keybinds.workspace_jumps[1].mode, WorkspaceJumpMode::Focus);
++
++        assert_eq!(
++            keybinds.workspace_jumps[2].direction,
++            WorkspaceJumpDirection::Up
++        );
++        assert_eq!(keybinds.workspace_jumps[2].step, 1);
++        assert_eq!(keybinds.workspace_jumps[2].mode, WorkspaceJumpMode::Move);
++
++        assert_eq!(
++            keybinds.workspace_jumps[3].direction,
++            WorkspaceJumpDirection::Down
++        );
++        assert_eq!(keybinds.workspace_jumps[3].step, 1);
++        assert_eq!(keybinds.workspace_jumps[3].mode, WorkspaceJumpMode::Move);
++    }
+ }
+diff --git a/src/config/model.rs b/src/config/model.rs
+index 29802fd9..1049d60d 100644
+--- a/src/config/model.rs
++++ b/src/config/model.rs
+@@ -332,6 +332,35 @@ pub struct LoadedConfig {
+     pub invalid_sections: Vec<String>,
+ }
+ 
++fn default_workspace_jump_step() -> usize {
++    5
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum WorkspaceJumpDirection {
++    Up,
++    Down,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum WorkspaceJumpMode {
++    #[default]
++    Focus,
++    Move,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct WorkspaceJumpBinding {
++    pub key: String,
++    pub direction: WorkspaceJumpDirection,
++    #[serde(default = "default_workspace_jump_step")]
++    pub step: usize,
++    #[serde(default)]
++    pub mode: WorkspaceJumpMode,
++}
++
+ #[derive(Debug, Clone, Serialize)]
+ pub struct KeysConfig {
+     /// Prefix key(s) to enter prefix mode (e.g. "ctrl+b", "f12", "esc", or an
+@@ -457,6 +486,9 @@ pub struct KeysConfig {
+     pub toggle_sidebar: BindingConfig,
+     /// Optional indexed shortcuts expanded over number keys 1-9.
+     pub indexed: IndexedKeysConfig,
++    /// Repeatable workspace jump and reorder bindings.
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub workspace_jump: Vec<WorkspaceJumpBinding>,
+     /// Prefix-mode custom command bindings.
+     #[serde(skip_serializing_if = "Vec::is_empty")]
+     pub command: Vec<CommandKeybindConfig>,
+@@ -593,6 +625,8 @@ pub(crate) struct KeysConfigOverlay {
+     toggle_sidebar: Option<BindingConfig>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     indexed: Option<IndexedKeysConfig>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    workspace_jump: Option<Vec<WorkspaceJumpBinding>>,
+     #[serde(skip_serializing)]
+     command: Option<Vec<CommandKeybindConfig>>,
+ }
+@@ -704,6 +738,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
+         apply_field!(resize_pane_right);
+         apply_field!(toggle_sidebar);
+         apply_field!(indexed);
++        apply_field!(workspace_jump);
+         apply_field!(command);
+ 
+         Ok(keys)
+@@ -809,6 +844,7 @@ impl KeysConfig {
+         copy_effective_action_field!(resize_pane_right, keybinds.resize_pane_right);
+         copy_effective_action_field!(toggle_sidebar, keybinds.toggle_sidebar);
+         copy_user_field!(indexed);
++        copy_user_field!(workspace_jump);
+ 
+         profile
+     }
+@@ -1181,6 +1217,7 @@ impl Default for KeysConfig {
+             resize_pane_right: BindingConfig::empty(),
+             toggle_sidebar: BindingConfig::one("prefix+b"),
+             indexed: IndexedKeysConfig::default(),
++            workspace_jump: Vec::new(),
+             command: Vec::new(),
+             user_fields: BTreeSet::new(),
+         }
+diff --git a/src/input/keybind_help.rs b/src/input/keybind_help.rs
+index 80079488..c6377aed 100644
+--- a/src/input/keybind_help.rs
++++ b/src/input/keybind_help.rs
+@@ -3,7 +3,9 @@ use std::borrow::Cow;
+ use crossterm::event::{KeyCode, KeyModifiers};
+ 
+ use crate::{
+-    config::{ActionKeybinds, IndexedKeybind, Keybinds},
++    config::{
++        ActionKeybinds, IndexedKeybind, Keybinds, WorkspaceJumpDirection, WorkspaceJumpMode,
++    },
+     input::TerminalKey,
+ };
+ 
+@@ -120,45 +122,67 @@ pub(crate) fn keybind_help_groups(
+         ),
+         (
+             "workspaces / tabs",
+-            vec![
+-                entry(
+-                    binding_label(&keybinds.workspace_picker),
+-                    "workspace navigation",
+-                ),
+-                entry(binding_label(&keybinds.goto), "session navigator"),
+-                entry(binding_label(&keybinds.new_workspace), "new workspace"),
+-                entry(binding_label(&keybinds.new_worktree), "new worktree"),
+-                entry(binding_label(&keybinds.open_worktree), "open worktree"),
+-                entry(
+-                    binding_label(&keybinds.remove_worktree),
+-                    "delete worktree checkout",
+-                ),
+-                entry(
+-                    binding_label(&keybinds.rename_workspace),
+-                    "rename workspace",
+-                ),
+-                entry(binding_label(&keybinds.close_workspace), "close workspace"),
+-                entry(
+-                    binding_label(&keybinds.previous_workspace),
+-                    "previous workspace",
+-                ),
+-                entry(binding_label(&keybinds.next_workspace), "next workspace"),
+-                entry(
+-                    indexed_label(&keybinds.switch_workspace),
+-                    "switch workspace 1-9",
+-                ),
+-                entry(binding_label(&keybinds.previous_agent), "previous agent"),
+-                entry(binding_label(&keybinds.next_agent), "next agent"),
+-                entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
+-                entry(binding_label(&keybinds.new_tab), "new tab"),
+-                entry(binding_label(&keybinds.rename_tab), "rename tab"),
+-                entry(binding_label(&keybinds.previous_tab), "previous tab"),
+-                entry(binding_label(&keybinds.next_tab), "next tab"),
+-                entry(binding_label(&keybinds.move_tab_previous), "move tab left"),
+-                entry(binding_label(&keybinds.move_tab_next), "move tab right"),
+-                entry(indexed_label(&keybinds.switch_tab), "switch tab 1-9"),
+-                entry(binding_label(&keybinds.close_tab), "close tab"),
+-            ],
++            {
++                let mut entries = vec![
++                    entry(
++                        binding_label(&keybinds.workspace_picker),
++                        "workspace navigation",
++                    ),
++                    entry(binding_label(&keybinds.goto), "session navigator"),
++                    entry(binding_label(&keybinds.new_workspace), "new workspace"),
++                    entry(binding_label(&keybinds.new_worktree), "new worktree"),
++                    entry(binding_label(&keybinds.open_worktree), "open worktree"),
++                    entry(
++                        binding_label(&keybinds.remove_worktree),
++                        "delete worktree checkout",
++                    ),
++                    entry(
++                        binding_label(&keybinds.rename_workspace),
++                        "rename workspace",
++                    ),
++                    entry(binding_label(&keybinds.close_workspace), "close workspace"),
++                    entry(
++                        binding_label(&keybinds.previous_workspace),
++                        "previous workspace",
++                    ),
++                    entry(binding_label(&keybinds.next_workspace), "next workspace"),
++                ];
++                for jump in &keybinds.workspace_jumps {
++                    let description = match (jump.mode, jump.direction) {
++                        (WorkspaceJumpMode::Focus, WorkspaceJumpDirection::Up) => {
++                            format!("previous workspace ({})", jump.step)
++                        }
++                        (WorkspaceJumpMode::Focus, WorkspaceJumpDirection::Down) => {
++                            format!("next workspace ({})", jump.step)
++                        }
++                        (WorkspaceJumpMode::Move, WorkspaceJumpDirection::Up) => {
++                            format!("move workspace up ({})", jump.step)
++                        }
++                        (WorkspaceJumpMode::Move, WorkspaceJumpDirection::Down) => {
++                            format!("move workspace down ({})", jump.step)
++                        }
++                    };
++                    entries.push((jump.label.clone(), Cow::Owned(description)));
++                }
++                entries.extend([
++                    entry(
++                        indexed_label(&keybinds.switch_workspace),
++                        "switch workspace 1-9",
++                    ),
++                    entry(binding_label(&keybinds.previous_agent), "previous agent"),
++                    entry(binding_label(&keybinds.next_agent), "next agent"),
++                    entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
++                    entry(binding_label(&keybinds.new_tab), "new tab"),
++                    entry(binding_label(&keybinds.rename_tab), "rename tab"),
++                    entry(binding_label(&keybinds.previous_tab), "previous tab"),
++                    entry(binding_label(&keybinds.next_tab), "next tab"),
++                    entry(binding_label(&keybinds.move_tab_previous), "move tab left"),
++                    entry(binding_label(&keybinds.move_tab_next), "move tab right"),
++                    entry(indexed_label(&keybinds.switch_tab), "switch tab 1-9"),
++                    entry(binding_label(&keybinds.close_tab), "close tab"),
++                ]);
++                entries
++            },
+         ),
+         (
+             "panes",
+diff --git a/src/input/keybindings.rs b/src/input/keybindings.rs
+index 9ffce2ee..c2c9228d 100644
+--- a/src/input/keybindings.rs
++++ b/src/input/keybindings.rs
+@@ -1,6 +1,8 @@
+ use crossterm::event::KeyCode;
+ 
+-use crate::config::{CustomCommandKeybind, Keybinds};
++use crate::config::{
++    CustomCommandKeybind, Keybinds, WorkspaceJumpDirection, WorkspaceJumpMode,
++};
+ 
+ use super::TerminalKey;
+ 
+@@ -30,6 +32,11 @@ pub(crate) enum KeybindAction {
+     WorkspacePicker,
+     PreviousWorkspace,
+     NextWorkspace,
++    WorkspaceJump {
++        direction: WorkspaceJumpDirection,
++        step: usize,
++        mode: WorkspaceJumpMode,
++    },
+     PreviousAgent,
+     NextAgent,
+     NewTab,
+@@ -159,6 +166,15 @@ pub(crate) fn resolve_non_indexed_action(
+             return Some(action);
+         }
+     }
++    for jump in &keybinds.workspace_jumps {
++        if action_matches(&jump.bindings, key, dispatch) {
++            return Some(KeybindAction::WorkspaceJump {
++                direction: jump.direction,
++                step: jump.step,
++                mode: jump.mode,
++            });
++        }
++    }
+     None
+ }
+ 
+@@ -331,4 +347,103 @@ mod tests {
+             Some(KeybindMatch::Action(KeybindAction::Help))
+         ));
+     }
++
++    #[test]
++    fn workspace_jump_entries_parse_resolve_default_and_clamp_step() {
++        let config: crate::config::Config = toml::from_str(
++            r#"
++[[keys.workspace_jump]]
++key = "ctrl+alt+home"
++direction = "up"
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+end"
++direction = "down"
++step = 10
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+shift+pageup"
++direction = "up"
++step = 1
++mode = "move"
++
++[[keys.workspace_jump]]
++key = "ctrl+alt+shift+pagedown"
++direction = "down"
++step = 0
++mode = "move"
++
++[[keys.workspace_jump]]
++key = "prefix+alt+home"
++direction = "up"
++step = 5
++mode = "move"
++"#,
++        )
++        .unwrap();
++        let keybinds = config.keybinds();
++        assert_eq!(keybinds.workspace_jumps.len(), 5);
++
++        assert!(matches!(
++            resolve_direct_binding(
++                &keybinds,
++                &TerminalKey::new(KeyCode::Home, KeyModifiers::CONTROL | KeyModifiers::ALT)
++            ),
++            Some(KeybindMatch::Action(KeybindAction::WorkspaceJump {
++                direction: WorkspaceJumpDirection::Up,
++                step: 5,
++                mode: WorkspaceJumpMode::Focus,
++            }))
++        ));
++        assert!(matches!(
++            resolve_direct_binding(
++                &keybinds,
++                &TerminalKey::new(KeyCode::End, KeyModifiers::CONTROL | KeyModifiers::ALT)
++            ),
++            Some(KeybindMatch::Action(KeybindAction::WorkspaceJump {
++                direction: WorkspaceJumpDirection::Down,
++                step: 10,
++                mode: WorkspaceJumpMode::Focus,
++            }))
++        ));
++        assert!(matches!(
++            resolve_direct_binding(
++                &keybinds,
++                &TerminalKey::new(
++                    KeyCode::PageUp,
++                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT
++                )
++            ),
++            Some(KeybindMatch::Action(KeybindAction::WorkspaceJump {
++                direction: WorkspaceJumpDirection::Up,
++                step: 1,
++                mode: WorkspaceJumpMode::Move,
++            }))
++        ));
++        assert!(matches!(
++            resolve_direct_binding(
++                &keybinds,
++                &TerminalKey::new(
++                    KeyCode::PageDown,
++                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT
++                )
++            ),
++            Some(KeybindMatch::Action(KeybindAction::WorkspaceJump {
++                direction: WorkspaceJumpDirection::Down,
++                step: 1,
++                mode: WorkspaceJumpMode::Move,
++            }))
++        ));
++        assert!(matches!(
++            resolve_prefix_binding(
++                &keybinds,
++                &TerminalKey::new(KeyCode::Home, KeyModifiers::ALT)
++            ),
++            Some(KeybindMatch::Action(KeybindAction::WorkspaceJump {
++                direction: WorkspaceJumpDirection::Up,
++                step: 5,
++                mode: WorkspaceJumpMode::Move,
++            }))
++        ));
++    }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index f97e7e2b..64d2fab7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -215,6 +215,14 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
+ # width = "80%"
+ # height = "80%"
+ 
++# Repeatable workspace jump / reorder bindings.
++# direction = "up" | "down"; step defaults to 5 (clamped to >= 1); mode = "focus" (default) | "move".
++# [[keys.workspace_jump]]
++# key = "ctrl+alt+home"
++# direction = "up"
++# step = 5
++# mode = "focus"
++
+ # Legacy indexed shortcut config is still parsed for compatibility.
+ # Prefer switch_tab, switch_workspace, and focus_agent for new configs.
+ # [keys.indexed]
+-- 
+2.56.1
+

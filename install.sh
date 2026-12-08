@@ -37,7 +37,7 @@ Options:
   --remove-config      Remove managed ntw-omarchy-herdr-patches blocks from ~/.config/herdr/config.toml
   --stock              With --config, apply stock Herdr $TARGET_HERDR_VERSION bindings only
   --cheatsheet         Install config/tui_herdr.json to ~/.local/share/omarchy-cheatsheet/shortcuts/
-  --helpers            Install bin/herdr-last-tab and bin/herdr-workspace-shift to <bin-dir>
+  --helpers            Install bin/herdr-last-tab to <bin-dir>
   --apply-to <dir>     Apply patches/*.patch to a Herdr $TARGET_HERDR_VERSION checkout via git am --3way
   --force              Override the $TARGET_HERDR_VERSION checkout check for --apply-to
   --dry-run            Show what would run without modifying files
@@ -203,7 +203,7 @@ check_required_tools() {
 	ensure_cargo
 	local missing=()
 	local tool
-	for tool in git python3 jq socat; do
+	for tool in git python3 jq; do
 		if ! command -v "$tool" >/dev/null 2>&1; then
 			missing+=("$tool")
 		fi
@@ -252,7 +252,6 @@ do_remove_cheatsheet() {
 
 do_install_helpers() {
 	run install -Dm755 "$REPO_DIR/bin/herdr-last-tab" "$BIN_DIR/herdr-last-tab"
-	run install -Dm755 "$REPO_DIR/bin/herdr-workspace-shift" "$BIN_DIR/herdr-workspace-shift"
 }
 
 if $DO_BUILD; then
@@ -376,17 +375,15 @@ if $DO_UNINSTALL; then
 	if [[ "$helper_dir" == "/usr/bin" ]]; then
 		echo "Skipping helper removal: refusing to touch /usr/bin." >&2
 	else
-		for helper in herdr-last-tab herdr-workspace-shift; do
-			helper_path="$helper_dir/$helper"
-			if $DRY_RUN; then
-				run rm -f "$helper_path"
-			elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
-				rm -f "$helper_path"
-				echo "Removed $helper_path"
-			else
-				echo "Helper already absent: $helper_path"
-			fi
-		done
+		helper_path="$helper_dir/herdr-last-tab"
+		if $DRY_RUN; then
+			run rm -f "$helper_path"
+		elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
+			rm -f "$helper_path"
+			echo "Removed $helper_path"
+		else
+			echo "Helper already absent: $helper_path"
+		fi
 	fi
 
 	do_remove_config

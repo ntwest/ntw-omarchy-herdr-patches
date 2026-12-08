@@ -55,33 +55,55 @@ rename_workspace = ["prefix+shift+r", "ctrl+alt+shift+r"]
 close_workspace = ["prefix+shift+k", "ctrl+alt+shift+w"]
 
 # ==============================================================================
-# (b) Requires patches 0001-0003 on Herdr v0.9.5 (home/end/pageup/pagedown + *_10)
+# (b) Requires patches 0001-0003 on Herdr v0.9.5 (home/end/pageup/pagedown + [[keys.workspace_jump]])
 # On stock Herdr v0.9.5, replace previous_workspace/next_workspace with
-# "prefix+shift+p" / "prefix+shift+n" and omit the four *_10 lines below.
+# "prefix+shift+p" / "prefix+shift+n" and omit the [[keys.workspace_jump]]
+# entries below.
 # ==============================================================================
 previous_workspace = ["prefix+shift+p", "ctrl+alt+pageup"]
 next_workspace = ["prefix+shift+n", "ctrl+alt+pagedown"]
-previous_workspace_10 = "ctrl+alt+home"
-next_workspace_10 = "ctrl+alt+end"
-move_workspace_up_10 = "ctrl+alt+shift+home"
-move_workspace_down_10 = "ctrl+alt+shift+end"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+home"
+direction = "up"
+step = 5
+mode = "focus"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+end"
+direction = "down"
+step = 5
+mode = "focus"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+shift+home"
+direction = "up"
+step = 5
+mode = "move"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+shift+end"
+direction = "down"
+step = 5
+mode = "move"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+shift+pageup"
+direction = "up"
+step = 1
+mode = "move"
+
+[[keys.workspace_jump]]
+key = "ctrl+alt+shift+pagedown"
+direction = "down"
+step = 1
+mode = "move"
 
 # ==============================================================================
-# (c) Optional [[keys.command]] helpers (bin/herdr-last-tab, bin/herdr-workspace-shift)
-# Install helpers to ~/.local/bin first. Note: pageup/pagedown chords require
-# patch 0001 on Herdr v0.9.5 (rebind to another chord on stock Herdr).
+# (c) Optional [[keys.command]] helper (bin/herdr-last-tab)
+# Install helper to ~/.local/bin first. Works on stock Herdr v0.9.5.
 # ==============================================================================
 [[keys.command]]
 key = "ctrl+alt+0"
 type = "shell"
 command = "~/.local/bin/herdr-last-tab"
-
-[[keys.command]]
-key = "ctrl+alt+shift+pageup"
-type = "shell"
-command = "~/.local/bin/herdr-workspace-shift up"
-
-[[keys.command]]
-key = "ctrl+alt+shift+pagedown"
-type = "shell"
-command = "~/.local/bin/herdr-workspace-shift down"
