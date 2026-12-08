@@ -4,6 +4,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_HERDR_VERSION="v0.9.5"
+TARGET_HERDR_COMMIT="2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01"
 if [[ -f "$REPO_DIR/HERDR_VERSION" ]]; then
 	TARGET_HERDR_VERSION="$(tr -d '[:space:]' <"$REPO_DIR/HERDR_VERSION")"
 fi
@@ -302,7 +303,12 @@ EOF
 			mkdir -p "$(dirname "$BUILD_DIR")"
 			git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
 		fi
-		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
+		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_COMMIT"
+		actual_commit="$(git -C "$BUILD_DIR" rev-parse --verify HEAD)"
+		if [[ "$actual_commit" != "$TARGET_HERDR_COMMIT" ]]; then
+			echo "Refusing to build in $BUILD_DIR: expected Herdr commit $TARGET_HERDR_COMMIT, got $actual_commit." >&2
+			exit 1
+		fi
 		git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
@@ -400,8 +406,14 @@ if $DO_UNINSTALL; then
 		fi
 	else
 		if [[ -d "$BUILD_DIR" ]]; then
-			rm -rf "$BUILD_DIR"
-			echo "Removed build cache: $BUILD_DIR"
+			if [[ -n "${HERDR_BUILD_DIR:-}" ]]; then
+				echo "Preserving custom HERDR_BUILD_DIR: $BUILD_DIR"
+			elif [[ -d "$BUILD_DIR/.git" && -n "$(git -C "$BUILD_DIR" status --porcelain)" ]]; then
+				echo "Preserving dirty build cache: $BUILD_DIR"
+			else
+				rm -rf "$BUILD_DIR"
+				echo "Removed build cache: $BUILD_DIR"
+			fi
 		fi
 		if [[ -d "$CACHE_ROOT" ]]; then
 			rmdir "$CACHE_ROOT" 2>/dev/null || true
