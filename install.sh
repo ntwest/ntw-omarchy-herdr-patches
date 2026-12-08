@@ -302,6 +302,7 @@ EOF
 		else
 			mkdir -p "$(dirname "$BUILD_DIR")"
 			git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
+			printf 'managed-by=ntw-omarchy-herdr-patches\n' >"$BUILD_DIR/.git/.ntw-herdr-managed-build"
 		fi
 		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_COMMIT"
 		actual_commit="$(git -C "$BUILD_DIR" rev-parse --verify HEAD)"
@@ -408,6 +409,8 @@ if $DO_UNINSTALL; then
 		if [[ -d "$BUILD_DIR" ]]; then
 			if [[ -n "${HERDR_BUILD_DIR:-}" ]]; then
 				echo "Preserving custom HERDR_BUILD_DIR: $BUILD_DIR"
+			elif [[ -L "$BUILD_DIR" || ! -f "$BUILD_DIR/.git/.ntw-herdr-managed-build" ]]; then
+				echo "Preserving unverified build directory: $BUILD_DIR"
 			elif [[ -d "$BUILD_DIR/.git" && -n "$(git -C "$BUILD_DIR" status --porcelain)" ]]; then
 				echo "Preserving dirty build cache: $BUILD_DIR"
 			else
