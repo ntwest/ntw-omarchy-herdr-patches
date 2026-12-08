@@ -273,32 +273,36 @@ EOF
 	patches=("$REPO_DIR"/patches/*.patch)
 	if $DRY_RUN; then
 		if [[ -d "$BUILD_DIR/.git" ]]; then
+			run git -C "$BUILD_DIR" status --porcelain
 			run git -C "$BUILD_DIR" fetch --tags origin
 		else
 			run mkdir -p "$(dirname "$BUILD_DIR")"
 			run git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
 		fi
-		run git -C "$BUILD_DIR" am --abort
 		run git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
-		run git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
-		run git -C "$BUILD_DIR" clean -fd
 		run git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		run cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		run install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
 		printf '[dry-run] Would record installed binary %s in %s\n' "$target_bin" "$MARKER_FILE"
 	else
 		if [[ -d "$BUILD_DIR/.git" ]]; then
+			if [[ -d "$BUILD_DIR/.git/rebase-apply" || -d "$BUILD_DIR/.git/rebase-merge" ]]; then
+				echo "Refusing to build in $BUILD_DIR: an unfinished git am/rebase is in progress. Clean or remove it first." >&2
+				exit 1
+			fi
+			if [[ -n "$(git -C "$BUILD_DIR" status --porcelain)" ]]; then
+				echo "Refusing to build in $BUILD_DIR: working tree has local changes. Commit, clean, or choose an empty HERDR_BUILD_DIR." >&2
+				exit 1
+			fi
 			git -C "$BUILD_DIR" fetch --tags origin
+		elif [[ -e "$BUILD_DIR" ]]; then
+			echo "Refusing to build in $BUILD_DIR: path exists and is not a git checkout." >&2
+			exit 1
 		else
 			mkdir -p "$(dirname "$BUILD_DIR")"
 			git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
 		fi
-		if [[ -d "$BUILD_DIR/.git/rebase-apply" ]]; then
-			git -C "$BUILD_DIR" am --abort
-		fi
 		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
-		git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
-		git -C "$BUILD_DIR" clean -fd
 		git -C "$BUILD_DIR" -c user.name="ntw-omarchy-herdr-patches" -c user.email="patches@local" am --3way "${patches[@]}"
 		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
 		install -Dm755 "$BUILD_DIR/target/release/herdr" "$target_bin"
