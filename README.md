@@ -12,6 +12,35 @@ This repository targets **Herdr `v0.9.5`** (recorded in `HERDR_VERSION`).
 - Most of `config/config.toml` and `bin/herdr-last-tab` work on stock Herdr `v0.9.5`.
 - The five patches in `patches/` apply cleanly on top of Herdr tag `v0.9.5`.
 
+## Quick start: build and install everything
+
+To clone Herdr `v0.9.5`, apply all patches, compile a release binary into `~/.local/bin/herdr` (leaving stock `/usr/bin/herdr` untouched), and install the helpers, keybindings, and cheatsheet override in one step:
+
+```bash
+# Preview every step first
+./install.sh --build --dry-run
+
+# Build and install (requires git, cargo, python3, jq, socat)
+./install.sh --build
+
+# Or install binaries and helpers to a custom directory
+./install.sh --build --bin-dir /path/to/bin
+```
+
+After `--build` completes, close open Herdr windows and stop the running server (`herdr server stop`) so relaunching Herdr picks up the patched binary.
+
+### Uninstall and return to stock Herdr
+
+```bash
+# Preview removal
+./install.sh --uninstall --dry-run
+
+# Remove patched binary, helpers, managed config blocks, cheatsheet override, and build cache
+./install.sh --uninstall
+```
+
+`--uninstall` removes `<bin-dir>/herdr` only if it matches the binary recorded in `${XDG_DATA_HOME:-~/.local/share}/omarchy-herdr-patches/installed-binary`, never touches `/usr/bin/herdr`, and preserves unrelated sections in `~/.config/herdr/config.toml`.
+
 ## 1. Declarative configuration
 
 Start here. Pair these files with `~/.config/hypr/cheatsheet-keyboard.lua` (which moves desktop chords onto `SUPER`) so `Ctrl + Space` (prefix) and `Ctrl + Alt` (direct) belong cleanly to Herdr.

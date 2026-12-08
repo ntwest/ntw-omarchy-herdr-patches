@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import tomllib
@@ -332,6 +333,222 @@ default = "codex"
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("[dry-run]", result.stdout)
+
+    def test_install_sh_build_dry_run(self) -> None:
+        xdg_config = self.tmp_dir / "xdg-config"
+        xdg_data = self.tmp_dir / "xdg-data"
+        xdg_cache = self.tmp_dir / "xdg-cache"
+        bin_dir = self.tmp_dir / "custom-bin"
+        env = {
+            "HOME": str(self.tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        }
+        result = subprocess.run(
+            [
+                str(REPO_DIR / "install.sh"),
+                "--build",
+                "--dry-run",
+                "--bin-dir",
+                str(bin_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        out = result.stdout
+        self.assertIn("Do NOT report issues", out)
+        self.assertIn("v0.9.5", out)
+        self.assertIn("git clone --branch v0.9.5", out)
+        self.assertIn("am --3way", out)
+        self.assertIn("cargo build --release", out)
+        self.assertIn(str(bin_dir / "herdr"), out)
+        self.assertIn(str(bin_dir / "herdr-last-tab"), out)
+        self.assertIn(str(bin_dir / "herdr-workspace-shift"), out)
+        self.assertIn("config.toml", out)
+        self.assertIn("tui_herdr.json", out)
+        self.assertIn("herdr server stop", out)
+
+        # Dry-run must not create any files or directories.
+        self.assertFalse(xdg_config.exists())
+        self.assertFalse(xdg_data.exists())
+        self.assertFalse(xdg_cache.exists())
+        self.assertFalse(bin_dir.exists())
+
+    def test_install_sh_uninstall_dry_run(self) -> None:
+        xdg_config = self.tmp_dir / "xdg-config"
+        xdg_data = self.tmp_dir / "xdg-data"
+        xdg_cache = self.tmp_dir / "xdg-cache"
+        bin_dir = self.tmp_dir / "custom-bin"
+
+        # Seed existing files to verify --dry-run does not touch them.
+        bin_dir.mkdir(parents=True)
+        fake_herdr = bin_dir / "herdr"
+        fake_herdr.write_text("#!/bin/sh\n", encoding="utf-8")
+        marker = xdg_data / "omarchy-herdr-patches" / "installed-binary"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(f"{fake_herdr}\n", encoding="utf-8")
+        helper = bin_dir / "herdr-last-tab"
+        helper.write_text("#!/bin/sh\n", encoding="utf-8")
+        cheatsheet = xdg_data / "omarchy-cheatsheet" / "shortcuts" / "tui_herdr.json"
+        cheatsheet.parent.mkdir(parents=True)
+        cheatsheet.write_text("{}\n", encoding="utf-8")
+
+        env = {
+            "HOME": str(self.tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        }
+        result = subprocess.run(
+            [
+                str(REPO_DIR / "install.sh"),
+                "--uninstall",
+                "--dry-run",
+                "--bin-dir",
+                str(bin_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        out = result.stdout
+        self.assertIn("[dry-run]", out)
+        self.assertIn(str(fake_herdr), out)
+        self.assertIn(str(helper), out)
+        self.assertIn(str(cheatsheet), out)
+
+        # All seeded files must remain untouched.
+        self.assertTrue(fake_herdr.exists())
+        self.assertTrue(marker.exists())
+        self.assertTrue(helper.exists())
+        self.assertTrue(cheatsheet.exists())
+
+    def test_install_sh_uninstall_end_to_end(self) -> None:
+        xdg_config = self.tmp_dir / "xdg-config"
+        xdg_data = self.tmp_dir / "xdg-data"
+        xdg_cache = self.tmp_dir / "xdg-cache"
+        bin_dir = self.tmp_dir / "custom-bin"
+        env = {
+            "HOME": str(self.tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        }
+
+        # Seed unrelated user config, then install helpers/config/cheatsheet via install.sh.
+        config_path = xdg_config / "herdr" / "config.toml"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(
+            '[theme]\nname = "catppuccin-mocha"\n\n[agents]\ndefault = "claude"\n',
+            encoding="utf-8",
+        )
+        setup_result = subprocess.run(
+            [
+                str(REPO_DIR / "install.sh"),
+                "--bin-dir",
+                str(bin_dir),
+                "--helpers",
+                "--config",
+                "--cheatsheet",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(setup_result.returncode, 0, msg=setup_result.stderr)
+
+        # Add a fake marked binary and fake build cache.
+        fake_herdr = bin_dir / "herdr"
+        fake_herdr.write_text("#!/bin/sh\necho patched\n", encoding="utf-8")
+        state_dir = xdg_data / "omarchy-herdr-patches"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "installed-binary").write_text(f"{fake_herdr}\n", encoding="utf-8")
+        build_dir = xdg_cache / "omarchy-herdr-patches" / "herdr-v0.9.5"
+        build_dir.mkdir(parents=True, exist_ok=True)
+        (build_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+
+        cheatsheet_path = (
+            xdg_data / "omarchy-cheatsheet" / "shortcuts" / "tui_herdr.json"
+        )
+        self.assertTrue(fake_herdr.exists())
+        self.assertTrue((bin_dir / "herdr-last-tab").exists())
+        self.assertTrue((bin_dir / "herdr-workspace-shift").exists())
+        self.assertTrue(cheatsheet_path.exists())
+        self.assertIn("omarchy-herdr-patches", config_path.read_text(encoding="utf-8"))
+
+        # Run --uninstall.
+        uninstall_result = subprocess.run(
+            [
+                str(REPO_DIR / "install.sh"),
+                "--uninstall",
+                "--bin-dir",
+                str(bin_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(uninstall_result.returncode, 0, msg=uninstall_result.stderr)
+        self.assertIn("Stock /usr/bin/herdr is untouched", uninstall_result.stdout)
+
+        # Binary, helpers, cheatsheet, build cache, and state dir are all removed.
+        self.assertFalse(fake_herdr.exists())
+        self.assertFalse((bin_dir / "herdr-last-tab").exists())
+        self.assertFalse((bin_dir / "herdr-workspace-shift").exists())
+        self.assertFalse(cheatsheet_path.exists())
+        self.assertFalse(build_dir.exists())
+        self.assertFalse(state_dir.exists())
+
+        # Unrelated config.toml sections survive intact and managed blocks are gone.
+        after_config = config_path.read_text(encoding="utf-8")
+        self.assertNotIn("omarchy-herdr-patches", after_config)
+        parsed = tomllib.loads(after_config)
+        self.assertEqual(
+            parsed,
+            {"theme": {"name": "catppuccin-mocha"}, "agents": {"default": "claude"}},
+        )
+
+    def test_install_sh_uninstall_leaves_unmarked_binary_alone(self) -> None:
+        xdg_config = self.tmp_dir / "xdg-config"
+        xdg_data = self.tmp_dir / "xdg-data"
+        xdg_cache = self.tmp_dir / "xdg-cache"
+        bin_dir = self.tmp_dir / "custom-bin"
+        bin_dir.mkdir(parents=True)
+        unmarked_herdr = bin_dir / "herdr"
+        unmarked_herdr.write_text("#!/bin/sh\necho user-binary\n", encoding="utf-8")
+
+        env = {
+            "HOME": str(self.tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        }
+        result = subprocess.run(
+            [
+                str(REPO_DIR / "install.sh"),
+                "--uninstall",
+                "--bin-dir",
+                str(bin_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue(unmarked_herdr.exists())
 
 
 if __name__ == "__main__":

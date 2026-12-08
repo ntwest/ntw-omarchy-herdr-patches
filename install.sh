@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply Omarchy keyboard-control patches to a Herdr checkout and/or install helper scripts.
+# Apply Omarchy keyboard-control patches to a Herdr checkout, build/install, or uninstall.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,13 +8,17 @@ if [[ -f "$REPO_DIR/HERDR_VERSION" ]]; then
 	TARGET_HERDR_VERSION="$(tr -d '[:space:]' <"$REPO_DIR/HERDR_VERSION")"
 fi
 
+HERDR_UPSTREAM_URL="https://github.com/herdrdev/herdr.git"
 HERDR_REPO=""
+BIN_DIR="$HOME/.local/bin"
 INSTALL_CONFIG=false
 REMOVE_CONFIG=false
 STOCK_MODE=false
 INSTALL_CHEATSHEET=false
 INSTALL_HELPERS=false
 APPLY_PATCHES=false
+DO_BUILD=false
+DO_UNINSTALL=false
 DRY_RUN=false
 FORCE=false
 
@@ -25,11 +29,14 @@ Usage: ./install.sh [OPTIONS]
 Target Herdr version: $TARGET_HERDR_VERSION
 
 Options:
+  --build              Clone Herdr $TARGET_HERDR_VERSION, apply patches, build, and install everything
+  --uninstall          Remove patched binary (if recorded), helpers, config, cheatsheet, and cache
+  --bin-dir <dir>      Destination bin directory for --build, --helpers, and --uninstall (default: ~/.local/bin)
   --config             Merge keybindings into ~/.config/herdr/config.toml non-destructively
   --remove-config      Remove managed omarchy-herdr-patches blocks from ~/.config/herdr/config.toml
   --stock              With --config, apply stock Herdr $TARGET_HERDR_VERSION bindings only
   --cheatsheet         Install config/tui_herdr.json to ~/.local/share/omarchy-cheatsheet/shortcuts/
-  --helpers            Install bin/herdr-last-tab and bin/herdr-workspace-shift to ~/.local/bin
+  --helpers            Install bin/herdr-last-tab and bin/herdr-workspace-shift to <bin-dir>
   --apply-to <dir>     Apply patches/*.patch to a Herdr $TARGET_HERDR_VERSION checkout via git am --3way
   --force              Override the $TARGET_HERDR_VERSION checkout check for --apply-to
   --dry-run            Show what would run without modifying files
@@ -39,6 +46,18 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--build)
+		DO_BUILD=true
+		shift
+		;;
+	--uninstall)
+		DO_UNINSTALL=true
+		shift
+		;;
+	--bin-dir)
+		BIN_DIR="${2:?--bin-dir requires a directory}"
+		shift 2
+		;;
 	--config)
 		INSTALL_CONFIG=true
 		shift
@@ -84,12 +103,39 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
+BIN_DIR="${BIN_DIR%/}"
+if [[ -z "$BIN_DIR" ]]; then
+	BIN_DIR="/"
+fi
+
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-herdr-patches"
+BUILD_DIR="${HERDR_BUILD_DIR:-$CACHE_ROOT/herdr-$TARGET_HERDR_VERSION}"
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-herdr-patches"
+MARKER_FILE="$STATE_DIR/installed-binary"
+CONFIG_TARGET="${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml"
+CHEATSHEET_TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-cheatsheet/shortcuts/tui_herdr.json"
+
+if $DO_BUILD && $DO_UNINSTALL; then
+	echo "Error: --build and --uninstall cannot be used together." >&2
+	exit 2
+fi
+
+if $DO_BUILD && $REMOVE_CONFIG; then
+	echo "Error: --build and --remove-config cannot be used together." >&2
+	exit 2
+fi
+
+if $DO_UNINSTALL && ($INSTALL_CONFIG || $INSTALL_CHEATSHEET || $INSTALL_HELPERS || $APPLY_PATCHES); then
+	echo "Error: --uninstall cannot be combined with install/apply options." >&2
+	exit 2
+fi
+
 if $INSTALL_CONFIG && $REMOVE_CONFIG; then
 	echo "Error: --config and --remove-config cannot be used together." >&2
 	exit 2
 fi
 
-if ! $INSTALL_CONFIG && ! $REMOVE_CONFIG && ! $INSTALL_CHEATSHEET && ! $INSTALL_HELPERS && ! $APPLY_PATCHES; then
+if ! $DO_BUILD && ! $DO_UNINSTALL && ! $INSTALL_CONFIG && ! $REMOVE_CONFIG && ! $INSTALL_CHEATSHEET && ! $INSTALL_HELPERS && ! $APPLY_PATCHES; then
 	usage >&2
 	exit 2
 fi
@@ -104,8 +150,23 @@ run() {
 	fi
 }
 
-if $INSTALL_CONFIG; then
-	cfg_args=(config --apply)
+check_required_tools() {
+	local missing=()
+	local tool
+	for tool in git cargo python3 jq socat; do
+		if ! command -v "$tool" >/dev/null 2>&1; then
+			missing+=("$tool")
+		fi
+	done
+	if [[ ${#missing[@]} -gt 0 ]]; then
+		echo "Error: missing required tool(s) for --build: ${missing[*]}" >&2
+		echo "Install the missing tool(s) and re-run ./install.sh --build." >&2
+		exit 1
+	fi
+}
+
+do_install_config() {
+	local cfg_args=(config --apply --target "$CONFIG_TARGET")
 	if $STOCK_MODE; then
 		cfg_args+=(--stock)
 	fi
@@ -113,27 +174,190 @@ if $INSTALL_CONFIG; then
 		cfg_args+=(--dry-run)
 	fi
 	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cfg_args[@]}"
-fi
+}
 
-if $REMOVE_CONFIG; then
-	cfg_args=(config --remove)
+do_remove_config() {
+	local cfg_args=(config --remove --target "$CONFIG_TARGET")
 	if $DRY_RUN; then
 		cfg_args+=(--dry-run)
 	fi
 	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cfg_args[@]}"
-fi
+}
 
-if $INSTALL_CHEATSHEET; then
-	cs_args=(cheatsheet --apply)
+do_install_cheatsheet() {
+	local cs_args=(cheatsheet --apply --target "$CHEATSHEET_TARGET")
 	if $DRY_RUN; then
 		cs_args+=(--dry-run)
 	fi
 	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cs_args[@]}"
+}
+
+do_remove_cheatsheet() {
+	local cs_args=(cheatsheet --remove --target "$CHEATSHEET_TARGET")
+	if $DRY_RUN; then
+		cs_args+=(--dry-run)
+	fi
+	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cs_args[@]}"
+}
+
+do_install_helpers() {
+	run install -Dm755 "$REPO_DIR/bin/herdr-last-tab" "$BIN_DIR/herdr-last-tab"
+	run install -Dm755 "$REPO_DIR/bin/herdr-workspace-shift" "$BIN_DIR/herdr-workspace-shift"
+}
+
+if $DO_BUILD; then
+	check_required_tools
+
+	cat <<EOF
+CAUTION: Building a locally patched Herdr ($TARGET_HERDR_VERSION).
+Do NOT report issues from this patched build to the upstream Herdr developers.
+Always reproduce on unpatched stock Herdr first, or file issues in omarchy-herdr-patches.
+
+EOF
+
+	patches=("$REPO_DIR"/patches/*.patch)
+	if $DRY_RUN; then
+		if [[ -d "$BUILD_DIR/.git" ]]; then
+			run git -C "$BUILD_DIR" fetch --tags origin
+		else
+			run mkdir -p "$(dirname "$BUILD_DIR")"
+			run git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
+		fi
+		run git -C "$BUILD_DIR" am --abort
+		run git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
+		run git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
+		run git -C "$BUILD_DIR" clean -fd
+		run git -C "$BUILD_DIR" am --3way "${patches[@]}"
+		run cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
+		run install -Dm755 "$BUILD_DIR/target/release/herdr" "$BIN_DIR/herdr"
+		printf '[dry-run] Would record installed binary %s in %s\n' "$BIN_DIR/herdr" "$MARKER_FILE"
+	else
+		if [[ -d "$BUILD_DIR/.git" ]]; then
+			git -C "$BUILD_DIR" fetch --tags origin
+		else
+			mkdir -p "$(dirname "$BUILD_DIR")"
+			git clone --branch "$TARGET_HERDR_VERSION" "$HERDR_UPSTREAM_URL" "$BUILD_DIR"
+		fi
+		if [[ -d "$BUILD_DIR/.git/rebase-apply" ]]; then
+			git -C "$BUILD_DIR" am --abort
+		fi
+		git -C "$BUILD_DIR" checkout --detach "$TARGET_HERDR_VERSION"
+		git -C "$BUILD_DIR" reset --hard "$TARGET_HERDR_VERSION"
+		git -C "$BUILD_DIR" clean -fd
+		git -C "$BUILD_DIR" am --3way "${patches[@]}"
+		cargo build --release --manifest-path "$BUILD_DIR/Cargo.toml"
+		install -Dm755 "$BUILD_DIR/target/release/herdr" "$BIN_DIR/herdr"
+		mkdir -p "$STATE_DIR"
+		printf '%s\n' "$BIN_DIR/herdr" >"$MARKER_FILE"
+	fi
+
+	do_install_helpers
+	do_install_config
+	do_install_cheatsheet
+
+	resolved_herdr="$(command -v herdr 2>/dev/null || echo "not found in PATH")"
+	cat <<EOF
+
+Build and install summary:
+  Target version:   $TARGET_HERDR_VERSION (patched)
+  Installed binary: $BIN_DIR/herdr
+  Active 'herdr':   $resolved_herdr
+  Marker file:      $MARKER_FILE
+  Config file:      $CONFIG_TARGET
+  Cheatsheet:       $CHEATSHEET_TARGET
+
+Next steps:
+  1. Ensure $BIN_DIR is ahead of /usr/bin in your PATH.
+  2. Close all Herdr windows and restart the Herdr server:
+       herdr server stop
+  3. Relaunch Herdr to pick up the patched binary and keybindings.
+EOF
+	exit 0
+fi
+
+if $DO_UNINSTALL; then
+	target_bin="$BIN_DIR/herdr"
+	if [[ "$target_bin" == "/usr/bin/herdr" ]]; then
+		echo "Skipping binary removal: refusing to touch /usr/bin/herdr." >&2
+	elif [[ -f "$MARKER_FILE" ]]; then
+		recorded_bin="$(tr -d '\r\n' <"$MARKER_FILE")"
+		if [[ -n "$recorded_bin" && "$recorded_bin" != "/usr/bin/herdr" && "$recorded_bin" == "$target_bin" ]]; then
+			if [[ -e "$target_bin" || -L "$target_bin" ]]; then
+				run rm -f "$target_bin"
+				if ! $DRY_RUN; then
+					echo "Removed patched binary: $target_bin"
+				fi
+			else
+				echo "Patched binary already absent: $target_bin"
+			fi
+		else
+			echo "Skipping binary removal: $target_bin does not match marker ($MARKER_FILE)."
+		fi
+	else
+		if $DRY_RUN; then
+			printf '[dry-run] Would remove %s if recorded in %s (never touches /usr/bin/herdr)\n' "$target_bin" "$MARKER_FILE"
+		else
+			echo "Skipping binary removal: no marker file at $MARKER_FILE (leaving $target_bin untouched)."
+		fi
+	fi
+
+	for helper in herdr-last-tab herdr-workspace-shift; do
+		helper_path="$BIN_DIR/$helper"
+		if $DRY_RUN; then
+			run rm -f "$helper_path"
+		elif [[ -e "$helper_path" || -L "$helper_path" ]]; then
+			rm -f "$helper_path"
+			echo "Removed $helper_path"
+		else
+			echo "Helper already absent: $helper_path"
+		fi
+	done
+
+	do_remove_config
+	do_remove_cheatsheet
+
+	if $DRY_RUN; then
+		run rm -rf "$BUILD_DIR"
+		run rm -rf "$STATE_DIR"
+	else
+		if [[ -d "$BUILD_DIR" ]]; then
+			rm -rf "$BUILD_DIR"
+			echo "Removed build cache: $BUILD_DIR"
+		fi
+		if [[ -d "$CACHE_ROOT" ]]; then
+			rmdir "$CACHE_ROOT" 2>/dev/null || true
+		fi
+		if [[ -d "$STATE_DIR" ]]; then
+			rm -rf "$STATE_DIR"
+			echo "Removed state directory: $STATE_DIR"
+		fi
+	fi
+
+	resolved_herdr="$(command -v herdr 2>/dev/null || echo "/usr/bin/herdr (not in PATH)")"
+	cat <<EOF
+
+Uninstall summary:
+  Active 'herdr': $resolved_herdr
+  Stock /usr/bin/herdr is untouched and active again.
+  Close Herdr windows and run 'herdr server stop' if a patched server is still running.
+EOF
+	exit 0
+fi
+
+if $INSTALL_CONFIG; then
+	do_install_config
+fi
+
+if $REMOVE_CONFIG; then
+	do_remove_config
+fi
+
+if $INSTALL_CHEATSHEET; then
+	do_install_cheatsheet
 fi
 
 if $INSTALL_HELPERS; then
-	run install -Dm755 "$REPO_DIR/bin/herdr-last-tab" "$HOME/.local/bin/herdr-last-tab"
-	run install -Dm755 "$REPO_DIR/bin/herdr-workspace-shift" "$HOME/.local/bin/herdr-workspace-shift"
+	do_install_helpers
 fi
 
 if $APPLY_PATCHES; then
