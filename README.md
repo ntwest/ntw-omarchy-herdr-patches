@@ -18,7 +18,23 @@ Start here. Pair these files with `~/.config/hypr/cheatsheet-keyboard.lua` (whic
 
 ### Herdr keybindings (`config/config.toml`)
 
-Merge `config/config.toml` into `~/.config/herdr/config.toml`. The file is divided into three sections:
+Apply the key profile non-destructively with `./install.sh --config` (it backs up any existing `~/.config/herdr/config.toml`, preserves unrelated sections and custom keys, and validates the resulting TOML before writing):
+
+```bash
+# Full profile (for patched Herdr v0.9.5)
+./install.sh --config
+
+# Stock Herdr v0.9.5 profile (omits pageup/pagedown/home/end and *_10 bindings)
+./install.sh --config --stock
+
+# Preview without modifying files
+./install.sh --config --dry-run
+
+# Remove the managed blocks and restore shadowed keys
+./install.sh --remove-config
+```
+
+You can also run `scripts/configure-herdr.py` directly (supports `config --apply`, `config --remove`, `config --check`, `--stock`, `--target PATH`, and `--dry-run`), or merge `config/config.toml` into `~/.config/herdr/config.toml` by hand. The file is divided into three sections:
 
 1. **Works on stock Herdr `v0.9.5`** — prefix chords, direct `Ctrl + Alt` pane/tab/workspace bindings, and `resize_pane_* = ""` unbinds so `swap_pane_*` can use `Ctrl + Alt + Shift + Arrows`.
 2. **Requires patches `0001`–`0003` on Herdr `v0.9.5`** — `home`/`end`/`pageup`/`pagedown` chords and 10-step workspace jump/reorder (`previous_workspace_10`, `next_workspace_10`, `move_workspace_up_10`, `move_workspace_down_10`). On stock Herdr `v0.9.5`, keep `previous_workspace = "prefix+shift+p"` / `next_workspace = "prefix+shift+n"` and omit the `*_10` entries.
@@ -26,7 +42,13 @@ Merge `config/config.toml` into `~/.config/herdr/config.toml`. The file is divid
 
 ### Cheatsheet override (`config/tui_herdr.json`)
 
-Copy `config/tui_herdr.json` so `ntw.cheatsheet` displays your custom Herdr keybindings instead of the bundled defaults:
+Install `config/tui_herdr.json` so `ntw.cheatsheet` displays your custom Herdr keybindings instead of the bundled defaults (backs up any existing override first):
+
+```bash
+./install.sh --cheatsheet
+```
+
+Or copy it manually:
 
 ```bash
 install -Dm644 config/tui_herdr.json ~/.local/share/omarchy-cheatsheet/shortcuts/tui_herdr.json

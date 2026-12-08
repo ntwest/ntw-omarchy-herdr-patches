@@ -9,6 +9,10 @@ if [[ -f "$REPO_DIR/HERDR_VERSION" ]]; then
 fi
 
 HERDR_REPO=""
+INSTALL_CONFIG=false
+REMOVE_CONFIG=false
+STOCK_MODE=false
+INSTALL_CHEATSHEET=false
 INSTALL_HELPERS=false
 APPLY_PATCHES=false
 DRY_RUN=false
@@ -21,6 +25,10 @@ Usage: ./install.sh [OPTIONS]
 Target Herdr version: $TARGET_HERDR_VERSION
 
 Options:
+  --config             Merge keybindings into ~/.config/herdr/config.toml non-destructively
+  --remove-config      Remove managed omarchy-herdr-patches blocks from ~/.config/herdr/config.toml
+  --stock              With --config, apply stock Herdr $TARGET_HERDR_VERSION bindings only
+  --cheatsheet         Install config/tui_herdr.json to ~/.local/share/omarchy-cheatsheet/shortcuts/
   --helpers            Install bin/herdr-last-tab and bin/herdr-workspace-shift to ~/.local/bin
   --apply-to <dir>     Apply patches/*.patch to a Herdr $TARGET_HERDR_VERSION checkout via git am --3way
   --force              Override the $TARGET_HERDR_VERSION checkout check for --apply-to
@@ -31,6 +39,22 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--config)
+		INSTALL_CONFIG=true
+		shift
+		;;
+	--remove-config)
+		REMOVE_CONFIG=true
+		shift
+		;;
+	--stock)
+		STOCK_MODE=true
+		shift
+		;;
+	--cheatsheet)
+		INSTALL_CHEATSHEET=true
+		shift
+		;;
 	--helpers)
 		INSTALL_HELPERS=true
 		shift
@@ -60,7 +84,12 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-if ! $INSTALL_HELPERS && ! $APPLY_PATCHES; then
+if $INSTALL_CONFIG && $REMOVE_CONFIG; then
+	echo "Error: --config and --remove-config cannot be used together." >&2
+	exit 2
+fi
+
+if ! $INSTALL_CONFIG && ! $REMOVE_CONFIG && ! $INSTALL_CHEATSHEET && ! $INSTALL_HELPERS && ! $APPLY_PATCHES; then
 	usage >&2
 	exit 2
 fi
@@ -74,6 +103,33 @@ run() {
 		"$@"
 	fi
 }
+
+if $INSTALL_CONFIG; then
+	cfg_args=(config --apply)
+	if $STOCK_MODE; then
+		cfg_args+=(--stock)
+	fi
+	if $DRY_RUN; then
+		cfg_args+=(--dry-run)
+	fi
+	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cfg_args[@]}"
+fi
+
+if $REMOVE_CONFIG; then
+	cfg_args=(config --remove)
+	if $DRY_RUN; then
+		cfg_args+=(--dry-run)
+	fi
+	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cfg_args[@]}"
+fi
+
+if $INSTALL_CHEATSHEET; then
+	cs_args=(cheatsheet --apply)
+	if $DRY_RUN; then
+		cs_args+=(--dry-run)
+	fi
+	python3 "$REPO_DIR/scripts/configure-herdr.py" "${cs_args[@]}"
+fi
 
 if $INSTALL_HELPERS; then
 	run install -Dm755 "$REPO_DIR/bin/herdr-last-tab" "$HOME/.local/bin/herdr-last-tab"

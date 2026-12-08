@@ -1,0 +1,703 @@
+#!/usr/bin/env python3
+"""Safe, non-destructive configurator for Herdr and omarchy-cheatsheet."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+SOURCE_CONFIG = REPO_DIR / "config" / "config.toml"
+SOURCE_CHEATSHEET = REPO_DIR / "config" / "tui_herdr.json"
+
+DEFAULT_CONFIG_TARGET = Path.home() / ".config" / "herdr" / "config.toml"
+DEFAULT_CHEATSHEET_TARGET = (
+    Path.home()
+    / ".local"
+    / "share"
+    / "omarchy-cheatsheet"
+    / "shortcuts"
+    / "tui_herdr.json"
+)
+
+KEYS_BEGIN = "# >>> omarchy-herdr-patches keys (managed; do not edit inside markers)"
+KEYS_END = "# <<< omarchy-herdr-patches keys"
+COMMANDS_BEGIN = (
+    "# >>> omarchy-herdr-patches commands (managed; do not edit inside markers)"
+)
+COMMANDS_END = "# <<< omarchy-herdr-patches commands"
+MANAGED_BEGIN_PREFIX = "# >>> omarchy-herdr-patches"
+MANAGED_END_PREFIX = "# <<< omarchy-herdr-patches"
+SHADOWED_PREFIX = "# [omarchy-herdr-patches shadowed] "
+
+PATCHED_KEY_TOKENS = frozenset({"home", "end", "pageup", "pagedown"})
+
+TABLE_HEADER_RE = re.compile(r"^\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(?:#.*)?$")
+ASSIGNMENT_RE = re.compile(r"^(\s*)([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*=")
+
+
+def _chord_requires_patches(chord: str) -> bool:
+    tokens = [part.strip().lower() for part in chord.split("+")]
+    return any(tok in PATCHED_KEY_TOKENS for tok in tokens)
+
+
+def load_profile(
+    stock: bool = False,
+) -> tuple[dict[str, str | list[str]], list[dict[str, str]]]:
+    """Load key bindings and [[keys.command]] entries from config/config.toml."""
+    raw = SOURCE_CONFIG.read_text(encoding="utf-8")
+    data = tomllib.loads(raw)
+    keys_table: dict[str, Any] = data.get("keys", {})
+
+    bindings: dict[str, str | list[str]] = {}
+    commands: list[dict[str, str]] = []
+
+    for key, value in keys_table.items():
+        if key == "command":
+            for entry in value:
+                if not isinstance(entry, dict):
+                    continue
+                entry_key = str(entry.get("key", ""))
+                if stock and _chord_requires_patches(entry_key):
+                    continue
+                commands.append({k: str(v) for k, v in entry.items()})
+            continue
+
+        if stock and key.endswith("_10"):
+            continue
+
+        if isinstance(value, str):
+            if stock and _chord_requires_patches(value):
+                continue
+            bindings[key] = value
+        elif isinstance(value, list):
+            chords = [str(item) for item in value]
+            if stock:
+                chords = [c for c in chords if not _chord_requires_patches(c)]
+                if not chords:
+                    continue
+                bindings[key] = chords[0] if len(chords) == 1 else chords
+            else:
+                bindings[key] = chords
+
+    return bindings, commands
+
+
+def _format_toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _format_toml_value(value: str | list[str]) -> str:
+    if isinstance(value, str):
+        return _format_toml_string(value)
+    return "[" + ", ".join(_format_toml_string(item) for item in value) + "]"
+
+
+def render_keys_block(bindings: dict[str, str | list[str]]) -> list[str]:
+    lines = [KEYS_BEGIN]
+    for key, value in bindings.items():
+        lines.append(f"{key} = {_format_toml_value(value)}")
+    lines.append(KEYS_END)
+    return lines
+
+
+def render_commands_block(commands: list[dict[str, str]]) -> list[str]:
+    if not commands:
+        return []
+    lines = [COMMANDS_BEGIN]
+    for idx, entry in enumerate(commands):
+        if idx > 0:
+            lines.append("")
+        lines.append("[[keys.command]]")
+        for field in ("key", "type", "command"):
+            if field in entry:
+                lines.append(f"{field} = {_format_toml_string(entry[field])}")
+        for field, value in entry.items():
+            if field not in ("key", "type", "command"):
+                lines.append(f"{field} = {_format_toml_string(value)}")
+    lines.append(COMMANDS_END)
+    return lines
+
+
+def strip_managed_blocks(text: str) -> tuple[str, bool]:
+    """Remove all managed omarchy-herdr-patches blocks from text."""
+    lines = text.splitlines()
+    out: list[str] = []
+    inside = False
+    removed = False
+
+    for line in lines:
+        stripped = line.strip()
+        if not inside and stripped.startswith(MANAGED_BEGIN_PREFIX):
+            inside = True
+            removed = True
+            continue
+        if inside:
+            if stripped.startswith(MANAGED_END_PREFIX):
+                inside = False
+            continue
+        out.append(line)
+
+    if inside:
+        raise ValueError("Unclosed omarchy-herdr-patches managed block in target file")
+
+    result = _collapse_trailing_and_extra_blanks(out)
+    return result, removed
+
+
+def _collapse_trailing_and_extra_blanks(lines: list[str]) -> str:
+    """Collapse runs of 3+ blank lines to 1 blank line and trim leading/trailing blank lines."""
+    cleaned: list[str] = []
+    blank_run = 0
+    for line in lines:
+        if line.strip() == "":
+            blank_run += 1
+            if blank_run <= 1:
+                cleaned.append("")
+        else:
+            blank_run = 0
+            cleaned.append(line)
+
+    while cleaned and cleaned[0].strip() == "":
+        cleaned.pop(0)
+    while cleaned and cleaned[-1].strip() == "":
+        cleaned.pop()
+
+    if not cleaned:
+        return ""
+    return "\n".join(cleaned) + "\n"
+
+
+def _scan_toml_line_state(
+    line: str,
+    multiline_delim: str | None,
+    bracket_depth: int,
+) -> tuple[str | None, int]:
+    """Advance simple TOML multiline-string and bracket state across one line."""
+    i = 0
+    n = len(line)
+    in_single = False
+    in_double = False
+
+    while i < n:
+        if multiline_delim is not None:
+            if multiline_delim == '"""' and line[i] == "\\":
+                i += 2
+                continue
+            if line.startswith(multiline_delim, i):
+                multiline_delim = None
+                i += 3
+                continue
+            i += 1
+            continue
+
+        ch = line[i]
+        if in_double:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if ch == "#":
+            break
+        if line.startswith('"""', i):
+            multiline_delim = '"""'
+            i += 3
+            continue
+        if line.startswith("'''", i):
+            multiline_delim = "'''"
+            i += 3
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch in "[{":
+            bracket_depth += 1
+        elif ch in "]}":
+            bracket_depth = max(0, bracket_depth - 1)
+        i += 1
+
+    return multiline_delim, bracket_depth
+
+
+def _parse_table_header(line: str) -> tuple[str, bool] | None:
+    """Return (table_name, is_array_of_tables) if line is a TOML table header."""
+    match = TABLE_HEADER_RE.match(line)
+    if not match:
+        return None
+    opener, name, closer = match.groups()
+    if len(opener) != len(closer):
+        return None
+    normalized = ".".join(part.strip() for part in name.split("."))
+    return normalized, len(opener) == 2
+
+
+def _find_keys_table_span(lines: list[str]) -> tuple[int, int] | None:
+    """Find (header_index, end_index_exclusive) of the [keys] table, if present."""
+    multiline_delim: str | None = None
+    bracket_depth = 0
+    keys_start: int | None = None
+
+    for idx, line in enumerate(lines):
+        if multiline_delim is None and bracket_depth == 0:
+            header = _parse_table_header(line)
+            if header is not None:
+                name, is_array = header
+                if keys_start is not None:
+                    return keys_start, idx
+                if name == "keys" and not is_array:
+                    keys_start = idx
+        multiline_delim, bracket_depth = _scan_toml_line_state(
+            line, multiline_delim, bracket_depth
+        )
+
+    if keys_start is not None:
+        return keys_start, len(lines)
+    return None
+
+
+def _shadow_overlapping_keys(
+    section_lines: list[str], managed_keys: set[str]
+) -> list[str]:
+    """Comment out assignments in [keys] whose key name is in managed_keys."""
+    out: list[str] = []
+    multiline_delim: str | None = None
+    bracket_depth = 0
+    shadowing_continuation = False
+
+    for line in section_lines:
+        if shadowing_continuation:
+            out.append(f"{SHADOWED_PREFIX}{line}")
+            multiline_delim, bracket_depth = _scan_toml_line_state(
+                line, multiline_delim, bracket_depth
+            )
+            if multiline_delim is None and bracket_depth == 0:
+                shadowing_continuation = False
+            continue
+
+        if multiline_delim is None and bracket_depth == 0:
+            match = ASSIGNMENT_RE.match(line)
+            if match:
+                key_name = match.group(2)
+                if key_name in managed_keys:
+                    out.append(f"{SHADOWED_PREFIX}{line}")
+                    multiline_delim, bracket_depth = _scan_toml_line_state(
+                        line, multiline_delim, bracket_depth
+                    )
+                    if multiline_delim is not None or bracket_depth > 0:
+                        shadowing_continuation = True
+                    continue
+
+        out.append(line)
+        multiline_delim, bracket_depth = _scan_toml_line_state(
+            line, multiline_delim, bracket_depth
+        )
+
+    return out
+
+
+def _unshadow_keys(text: str) -> str:
+    """Restore lines previously shadowed with SHADOWED_PREFIX."""
+    lines = text.splitlines()
+    out: list[str] = []
+    for line in lines:
+        if line.startswith(SHADOWED_PREFIX):
+            out.append(line[len(SHADOWED_PREFIX) :])
+        else:
+            out.append(line)
+    return _collapse_trailing_and_extra_blanks(out)
+
+
+def _remove_empty_keys_table(text: str) -> str:
+    """Remove an empty [keys] header if it has no remaining keys or comments."""
+    lines = text.splitlines()
+    span = _find_keys_table_span(lines)
+    if span is None:
+        return text
+    start, end = span
+    body = lines[start + 1 : end]
+    if all(line.strip() == "" for line in body):
+        remaining = lines[:start] + lines[end:]
+        return _collapse_trailing_and_extra_blanks(remaining)
+    return text
+
+
+def _filter_duplicate_commands(
+    existing_parsed: dict[str, Any],
+    commands: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Skip managed [[keys.command]] entries that collide with existing user commands."""
+    existing_keys = existing_parsed.get("keys", {})
+    existing_cmds = (
+        existing_keys.get("command", []) if isinstance(existing_keys, dict) else []
+    )
+
+    seen_keys: set[str] = set()
+    seen_commands: set[tuple[str, str]] = set()
+    for entry in existing_cmds:
+        if not isinstance(entry, dict):
+            continue
+        k = str(entry.get("key", "")).strip().lower()
+        if k:
+            seen_keys.add(k)
+        t = str(entry.get("type", "")).strip()
+        c = str(entry.get("command", "")).strip()
+        if c:
+            seen_commands.add((t, c))
+
+    filtered: list[dict[str, str]] = []
+    for entry in commands:
+        k = entry.get("key", "").strip().lower()
+        t = entry.get("type", "").strip()
+        c = entry.get("command", "").strip()
+        if k in seen_keys or (t, c) in seen_commands:
+            continue
+        filtered.append(entry)
+    return filtered
+
+
+def patch_config_text(existing_text: str, stock: bool = False) -> str:
+    """Merge the omarchy-herdr-patches profile into existing_text non-destructively."""
+    if existing_text.strip():
+        # Refuse to modify invalid TOML.
+        tomllib.loads(existing_text)
+
+    bindings, commands = load_profile(stock=stock)
+    stripped_text, _ = strip_managed_blocks(existing_text)
+    existing_parsed = tomllib.loads(stripped_text) if stripped_text.strip() else {}
+
+    managed_keys_lines = render_keys_block(bindings)
+    filtered_commands = _filter_duplicate_commands(existing_parsed, commands)
+    managed_commands_lines = render_commands_block(filtered_commands)
+
+    lines = stripped_text.splitlines()
+    span = _find_keys_table_span(lines)
+
+    if span is not None:
+        start, end = span
+        before = lines[: start + 1]
+        body = _shadow_overlapping_keys(lines[start + 1 : end], set(bindings.keys()))
+        after = lines[end:]
+
+        while body and body[-1].strip() == "":
+            body.pop()
+
+        new_lines = list(before)
+        if body:
+            new_lines.extend(body)
+            new_lines.append("")
+        new_lines.extend(managed_keys_lines)
+        if after:
+            new_lines.append("")
+            while after and after[0].strip() == "":
+                after.pop(0)
+            new_lines.extend(after)
+    else:
+        new_lines = list(lines)
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append("")
+        new_lines.append("[keys]")
+        new_lines.extend(managed_keys_lines)
+
+    if managed_commands_lines:
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append("")
+        new_lines.extend(managed_commands_lines)
+
+    rendered = _collapse_trailing_and_extra_blanks(new_lines)
+    # Validate final TOML before returning.
+    tomllib.loads(rendered)
+    return rendered
+
+
+def remove_config_text(existing_text: str) -> tuple[str, bool]:
+    """Strip managed blocks and restore shadowed keys, validating the result."""
+    if existing_text.strip():
+        tomllib.loads(existing_text)
+
+    stripped_text, removed = strip_managed_blocks(existing_text)
+    had_shadowed = SHADOWED_PREFIX in stripped_text
+    if had_shadowed:
+        candidate = _unshadow_keys(stripped_text)
+        try:
+            tomllib.loads(candidate)
+            stripped_text = candidate
+        except tomllib.TOMLDecodeError:
+            # Keep shadowed lines commented if user re-added the same keys manually.
+            pass
+
+    cleaned = _remove_empty_keys_table(stripped_text)
+    if cleaned.strip():
+        tomllib.loads(cleaned)
+    return cleaned, (removed or had_shadowed)
+
+
+def _create_backup(target: Path) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    backup = target.with_name(f"{target.name}.bak.{stamp}")
+    counter = 1
+    while backup.exists():
+        backup = target.with_name(f"{target.name}.bak.{stamp}.{counter}")
+        counter += 1
+    backup.write_bytes(target.read_bytes())
+    return backup
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    target = Path(args.target).expanduser()
+
+    if args.check:
+        if not target.exists():
+            print(f"MISSING: {target} does not exist", file=sys.stderr)
+            return 1
+        raw = target.read_text(encoding="utf-8")
+        try:
+            parsed = tomllib.loads(raw)
+        except tomllib.TOMLDecodeError as exc:
+            print(f"INVALID TOML: {target}: {exc}", file=sys.stderr)
+            return 1
+        if MANAGED_BEGIN_PREFIX not in raw or MANAGED_END_PREFIX not in raw:
+            print(
+                f"NOT CONFIGURED: {target} has no omarchy-herdr-patches block",
+                file=sys.stderr,
+            )
+            return 1
+        bindings, commands = load_profile(stock=args.stock)
+        keys_table = parsed.get("keys", {})
+        missing_or_wrong = [k for k, v in bindings.items() if keys_table.get(k) != v]
+        existing_cmds = (
+            keys_table.get("command", []) if isinstance(keys_table, dict) else []
+        )
+        existing_cmd_keys = {
+            str(e.get("key", "")).strip().lower()
+            for e in existing_cmds
+            if isinstance(e, dict)
+        }
+        missing_cmds = [
+            c["key"]
+            for c in commands
+            if c.get("key", "").strip().lower() not in existing_cmd_keys
+        ]
+        if missing_or_wrong or missing_cmds:
+            if missing_or_wrong:
+                print(
+                    f"MISMATCH: keys differ in {target}: {', '.join(missing_or_wrong)}",
+                    file=sys.stderr,
+                )
+            if missing_cmds:
+                print(
+                    f"MISMATCH: missing [[keys.command]] keys in {target}: "
+                    f"{', '.join(missing_cmds)}",
+                    file=sys.stderr,
+                )
+            return 1
+        print(f"OK: {target} is valid and configured")
+        return 0
+
+    existing_text = target.read_text(encoding="utf-8") if target.exists() else ""
+
+    if args.apply:
+        try:
+            rendered = patch_config_text(existing_text, stock=args.stock)
+        except (tomllib.TOMLDecodeError, ValueError) as exc:
+            print(f"Error: refusing to modify {target}: {exc}", file=sys.stderr)
+            return 1
+
+        if target.exists() and existing_text == rendered:
+            print(f"Already up to date: {target}")
+            return 0
+
+        mode_label = (
+            "stock Herdr v0.9.5" if args.stock else "full (patched Herdr v0.9.5)"
+        )
+        if args.dry_run:
+            action = "update" if target.exists() else "create"
+            print(f"[dry-run] Would {action} {target} ({mode_label})")
+            return 0
+
+        if target.exists():
+            backup = _create_backup(target)
+            print(f"Backed up existing config to {backup}")
+        _atomic_write_text(target, rendered)
+        print(f"Configured {target} ({mode_label})")
+        return 0
+
+    if args.remove:
+        if not target.exists():
+            print(f"Nothing to remove: {target} does not exist")
+            return 0
+        try:
+            cleaned, changed = remove_config_text(existing_text)
+        except (tomllib.TOMLDecodeError, ValueError) as exc:
+            print(f"Error: refusing to modify {target}: {exc}", file=sys.stderr)
+            return 1
+        if not changed:
+            print(f"Nothing to remove: no omarchy-herdr-patches block in {target}")
+            return 0
+        if args.dry_run:
+            print(f"[dry-run] Would remove omarchy-herdr-patches blocks from {target}")
+            return 0
+        backup = _create_backup(target)
+        print(f"Backed up existing config to {backup}")
+        _atomic_write_text(target, cleaned)
+        print(f"Removed omarchy-herdr-patches blocks from {target}")
+        return 0
+
+    return 2
+
+
+def cmd_cheatsheet(args: argparse.Namespace) -> int:
+    target = Path(args.target).expanduser()
+
+    if args.apply:
+        if not SOURCE_CHEATSHEET.exists():
+            print(
+                f"Error: source cheatsheet not found: {SOURCE_CHEATSHEET}",
+                file=sys.stderr,
+            )
+            return 1
+        content = SOURCE_CHEATSHEET.read_text(encoding="utf-8")
+        json.loads(content)  # Validate source JSON before touching anything.
+
+        if target.exists() and target.read_text(encoding="utf-8") == content:
+            print(f"Already up to date: {target}")
+            return 0
+
+        if args.dry_run:
+            action = "update" if target.exists() else "install"
+            print(f"[dry-run] Would {action} cheatsheet override at {target}")
+            return 0
+
+        if target.exists():
+            backup = _create_backup(target)
+            print(f"Backed up existing cheatsheet to {backup}")
+        _atomic_write_text(target, content)
+        print(f"Installed cheatsheet override to {target}")
+        return 0
+
+    if args.remove:
+        if not target.exists():
+            print(f"Nothing to remove: {target} does not exist")
+            return 0
+        if args.dry_run:
+            print(f"[dry-run] Would remove {target}")
+            return 0
+        target.unlink()
+        print(f"Removed {target}")
+        return 0
+
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="configure-herdr.py",
+        description="Non-destructively configure Herdr keybindings and omarchy-cheatsheet.",
+    )
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    config_parser = subparsers.add_parser(
+        "config",
+        help="Manage the omarchy-herdr-patches block in Herdr's config.toml",
+    )
+    config_mode = config_parser.add_mutually_exclusive_group(required=True)
+    config_mode.add_argument(
+        "--apply", action="store_true", help="Merge key profile into target"
+    )
+    config_mode.add_argument(
+        "--remove", action="store_true", help="Remove managed blocks"
+    )
+    config_mode.add_argument(
+        "--check", action="store_true", help="Verify target is configured"
+    )
+    config_parser.add_argument(
+        "--stock",
+        action="store_true",
+        help="Use stock Herdr v0.9.5 bindings only (omit pageup/pagedown/home/end and *_10)",
+    )
+    config_parser.add_argument(
+        "--target",
+        default=str(DEFAULT_CONFIG_TARGET),
+        help=f"Path to Herdr config.toml (default: {DEFAULT_CONFIG_TARGET})",
+    )
+    config_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and report planned changes without modifying files",
+    )
+
+    cs_parser = subparsers.add_parser(
+        "cheatsheet",
+        help="Manage the omarchy-cheatsheet tui_herdr.json override",
+    )
+    cs_mode = cs_parser.add_mutually_exclusive_group(required=True)
+    cs_mode.add_argument(
+        "--apply", action="store_true", help="Install tui_herdr.json override"
+    )
+    cs_mode.add_argument(
+        "--remove", action="store_true", help="Remove tui_herdr.json override"
+    )
+    cs_parser.add_argument(
+        "--target",
+        default=str(DEFAULT_CHEATSHEET_TARGET),
+        help=f"Destination path (default: {DEFAULT_CHEATSHEET_TARGET})",
+    )
+    cs_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report planned changes without modifying files",
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.subcommand == "config":
+        return cmd_config(args)
+    if args.subcommand == "cheatsheet":
+        return cmd_cheatsheet(args)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
